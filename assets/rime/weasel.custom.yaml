@@ -1,0 +1,49 @@
+# Like_En default Weasel UI configuration
+# Enforces horizontal 2-row layout without parentheses (PROJECT_MASTER_PLAN.md §1.1 & §6.2)
+# Signature theme: like_en_light (Light Futuristic frosted porcelain + cyber-cyan)
+patch:
+  "style/color_scheme": like_en_light
+  "style/horizontal": true
+  "style/inline_preedit": false
+  "style/display_tray_icon": true
+  "style/font_face": "Microsoft YaHei UI"
+  "style/label_font_face": "Segoe UI"
+  "style/font_point": 14
+  "style/label_font_point": 12
+  "style/label_format": "%s. "
+  "style/layout/min_width": 180
+  "style/layout/min_height": 0
+  "style/layout/border_width": 1
+  "style/layout/margin_x": 14
+  "style/layout/margin_y": 10
+  "style/layout/spacing": 10
+  "style/layout/candidate_spacing": 16
+  "style/layout/hilite_padding_x": 8
+  "style/layout/hilite_padding_y": 5
+  "style/layout/hilite_spacing": 4
+  "style/layout/round_corner": 8
+  "style/layout/corner_radius": 12
+  "style/layout/shadow_radius": 8
+  "style/layout/shadow_offset_x": 0
+  "style/layout/shadow_offset_y": 3
+  "preset_color_schemes/like_en_light":
+    name: "未来浅色 / Like_En Light"
+    author: "Like_En"
+    back_color: 0xFFFAF6
+    border_color: 0xF8D8BF
+    shadow_color: 0x244A260F
+    text_color: 0x554133
+    hilited_text_color: 0xC78402
+    hilited_back_color: 0xFFF3E6
+    candidate_text_color: 0x2A170F
+    candidate_back_color: 0x00000000
+    label_text_color: 0xAE927C
+    comment_text_color: 0x8B7464
+    hilited_candidate_text_color: 0x6E4A0C
+    hilited_candidate_back_color: 0xFFF2DF
+    hilited_candidate_border_color: 0xF8BD38
+    hilited_label_text_color: 0xC78402
+    hilited_comment_text_color: 0xA16903
+    hilited_mark_color: 0xD4B606
+    prevpage_color: 0xAE927C
+    nextpage_color: 0xAE927C

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "sources": {
+    "cedict": {
+      "source_name": "CC-CEDICT",
+      "lang": "EN",
+      "license": "CC-BY-SA-4.0",
+      "url": "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz",
+      "filename": "cedict_1_0_ts_utf-8_mdbg.txt.gz",
+      "sha256": "7c0cd568f6c5679328628d708895025af65af57ae93ef7ce2c0935f359628506",
+      "format": "cedict_gz"
+    },
+    "kaikki_ja": {
+      "source_name": "Kaikki.org Japanese Wiktionary (ja-extract)",
+      "lang": "JA",
+      "license": "CC-BY-SA-3.0 / GFDL",
+      "url": "https://kaikki.org/dictionary/downloads/ja/ja-extract.jsonl.gz",
+      "filename": "ja-extract.jsonl.gz",
+      "sha256": "cf8d3f8e35b87d9c94fe61baa0dd9bf5abbe84a2bc4b656c9465a15538c3394d",
+      "format": "kaikki_jsonl_gz"
+    },
+    "kaikki_ko": {
+      "source_name": "Kaikki.org Korean Wiktionary (ko-extract)",
+      "lang": "KO",
+      "license": "CC-BY-SA-3.0 / GFDL",
+      "url": "https://kaikki.org/dictionary/downloads/ko/ko-extract.jsonl.gz",
+      "filename": "ko-extract.jsonl.gz",
+      "sha256": "7ce75eec9ac9d198a510eb9db57e1831810bba941099d3580ae59a7b026aaec1",
+      "format": "kaikki_jsonl_gz"
+    },
+    "cfdict": {
+      "source_name": "CFDICT (Chine Informations)",
+      "lang": "FR",
+      "license": "CC-BY-SA-3.0",
+      "url": "https://chine.in/assets/cfdict/cfdict.u8",
+      "filename": "cfdict.u8",
+      "sha256": "124d87f0fc2aed305e42ec3794584fa62bf00df9ed0aac45b950aba518795e75",
+      "format": "cedict_u8"
+    }
+  }
+}

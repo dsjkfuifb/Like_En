@@ -1,0 +1,22 @@
+[project]
+name = "bilingual-ime-tools"
+version = "0.1.0"
+description = "Offline dictionary builder, CTranslate2 INT8 model converter, and benchmark toolchain for Bilingual-IME"
+requires-python = ">=3.11"
+dependencies = [
+    "ctranslate2>=4.4.0",
+    "psutil>=5.9.0",
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+    "sentencepiece>=0.2.0",
+    "torch>=2.2.0",
+    "transformers>=4.40.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

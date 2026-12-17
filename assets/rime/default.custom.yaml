@@ -1,0 +1,22 @@
+# Like_En default Rime configuration
+# - Enforces luna_pinyin_simp (Simplified Chinese) ONLY
+# - 7 candidates per horizontal row
+# - Left/Right: select candidate word (选词) via selector/bindings
+# - Up/Down: navigate Pinyin syllables (选拼音) via navigator/bindings
+patch:
+  schema_list:
+    - schema: luna_pinyin_simp
+  "switcher/hotkeys": []
+  "menu/page_size": 7
+  "selector/bindings/Left": previous_candidate
+  "selector/bindings/Right": next_candidate
+  "selector/bindings/Up": noop
+  "selector/bindings/Down": noop
+  "selector/linear/bindings/Left": previous_candidate
+  "selector/linear/bindings/Right": next_candidate
+  "selector/linear/bindings/Up": noop
+  "selector/linear/bindings/Down": noop
+  "navigator/bindings/Up": left_by_syllable
+  "navigator/bindings/Down": right_by_syllable
+  "navigator/bindings/Left": noop
+  "navigator/bindings/Right": noop

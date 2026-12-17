@@ -1,0 +1,38 @@
+schema_version: 1
+enabled: true
+default_lang: "EN"
+cycle_langs: ["EN", "JA", "KO", "FR", "OFF"]
+
+performance:
+  debounce_ms: 150
+  sync_commit_timeout_ms: 400
+  idle_unload_minutes: 10
+  lru_capacity: 4096
+
+ui:
+  max_sub_width_px: 160
+  long_sentence_chars: 6
+  long_sentence_sub_width_px: 320
+  sub_font_scale: 0.75
+  sub_text_color: "0x5B708B"
+  sub_text_highlight_color: "0x0369A1"
+
+privacy:
+  silence_in_password_fields: true
+  excluded_processes:
+    - "KeePassXC.exe"
+    - "1Password.exe"
+    - "Bitwarden.exe"
+
+hotkeys:
+  commit_translation: "Shift+Space"
+  commit_nth_prefix: "Shift"     # Shift+1 .. Shift+7
+  cycle_language: "Ctrl+Shift+L"
+
+update:
+  enabled: true
+  # 替换为你的 GitHub 仓库 Release 地址，例如：
+  # https://github.com/<你的用户名>/<仓库名>/releases/latest/download/update.json
+  # 也兼容 GitHub Releases API 地址（https://api.github.com/repos/<owner>/<repo>/releases/latest）
+  feed_url: "https://github.com/dsjkfuifb/Like_En/releases/latest/download/update.json"
+  check_interval_hours: 24

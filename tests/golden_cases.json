@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "tier1_hits": {
+    "EN": {
+      "战斗": "fight",
+      "战痘": "fight acne",
+      "颤抖": "tremble",
+      "栈道": "plank road",
+      "火锅": "hotpot",
+      "人工智能": "artificial intelligence",
+      "你好": "hello",
+      "谢谢": "thank you",
+      "电脑": "computer",
+      "手机": "mobile phone",
+      "会议": "meeting",
+      "开会": "hold a meeting"
+    },
+    "JA": {
+      "战斗": "戦闘",
+      "战痘": "ニキビ対策",
+      "颤抖": "震える",
+      "栈道": "桟道",
+      "火锅": "火鍋",
+      "人工智能": "人工知能",
+      "你好": "こんにちは",
+      "谢谢": "ありがとう",
+      "电脑": "コンピュータ",
+      "手机": "携帯電話",
+      "会议": "会議",
+      "开会": "会議を開く"
+    },
+    "KO": {
+      "战斗": "전투",
+      "战痘": "여드름 관리",
+      "颤抖": "떨다",
+      "栈道": "잔도",
+      "火锅": "훠궈",
+      "人工智能": "인공지능",
+      "你好": "안녕하세요",
+      "谢谢": "감사합니다",
+      "电脑": "컴퓨터",
+      "手机": "휴대전화",
+      "会议": "회의",
+      "开会": "회의하다"
+    },
+    "FR": {
+      "战斗": "combat",
+      "战痘": "anti-acné",
+      "颤抖": "trembler",
+      "栈道": "chemin en planches",
+      "火锅": "fondue chinoise",
+      "人工智能": "intelligence artificielle",
+      "你好": "bonjour",
+      "谢谢": "merci",
+      "电脑": "ordinateur",
+      "手机": "téléphone portable",
+      "会议": "réunion",
+      "开会": "tenir une réunion"
+    }
+  },
+  "tier1_oov": [
+    "占都"
+  ],
+  "tier2_oov": [
+    {
+      "zh": "我想去吃火锅",
+      "expect_non_empty": true
+    },
+    {
+      "zh": "明天下午三点开会",
+      "expect_non_empty": true
+    },
+    {
+      "zh": "不好意思打扰一下",
+      "expect_non_empty": true
+    },
+    {
+      "zh": "人工智能正在改变世界",
+      "expect_non_empty": true
+    }
+  ],
+  "single_char_oov_filter": [
+    "𠮷",
+    "𪚥",
+    "囖"
+  ],
+  "candidate_page_example": {
+    "preedit": "zhan dou",
+    "candidates": ["战斗", "战痘", "颤抖", "栈道", "占都"],
+    "expected_en": ["fight", "fight acne", "tremble", "plank road", ""]
+  }
+}

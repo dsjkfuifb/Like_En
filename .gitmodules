@@ -1,0 +1,3 @@
+[submodule "windows/third_party/weasel"]
+	path = windows/third_party/weasel
+	url = https://github.com/rime/weasel.git

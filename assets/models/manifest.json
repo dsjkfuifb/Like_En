@@ -1,0 +1,53 @@
+{
+  "schema_version": 2,
+  "backend": "ctranslate2",
+  "mode": "per_language",
+  "quantization": "int8",
+  "beam_size": 1,
+  "intra_threads": 4,
+  "max_decoding_length": 64,
+  "models": {
+    "zh-en": {
+      "model_id": "opus-mt-zh-en-int8",
+      "license": "CC-BY-4.0",
+      "arch": "marian",
+      "model_dir": "opus-mt-zh-en-int8",
+      "source_spm": "opus-mt-zh-en-int8/source.spm",
+      "target_spm": "opus-mt-zh-en-int8/target.spm",
+      "sha256": "e4955858cae9542bef37424a9b79720e3db2f32501fe62264c0cd3eac6319777"
+    },
+    "zh-ja": {
+      "model_id": "opus-mt-tc-big-zh-ja-int8",
+      "license": "CC-BY-4.0",
+      "arch": "marian",
+      "model_dir": "opus-mt-tc-big-zh-ja-int8",
+      "source_spm": "opus-mt-tc-big-zh-ja-int8/source.spm",
+      "target_spm": "opus-mt-tc-big-zh-ja-int8/target.spm",
+      "sha256": "c962cccb1484e19e5db8cf14a2eda39cd6a873837b959726ca1567957c36cc6b"
+    },
+    "en-fr": {
+      "model_id": "opus-mt-en-fr-int8",
+      "license": "Apache-2.0",
+      "arch": "marian",
+      "model_dir": "opus-mt-en-fr-int8",
+      "source_spm": "opus-mt-en-fr-int8/source.spm",
+      "target_spm": "opus-mt-en-fr-int8/target.spm",
+      "sha256": "236b63e3029611a328693d704067ebdd75b800e5b3011cdec3dad4287fd29a36"
+    },
+    "en-ko": {
+      "model_id": "opus-mt-tc-big-en-ko-int8",
+      "license": "CC-BY-4.0",
+      "arch": "marian",
+      "model_dir": "opus-mt-tc-big-en-ko-int8",
+      "source_spm": "opus-mt-tc-big-en-ko-int8/source.spm",
+      "target_spm": "opus-mt-tc-big-en-ko-int8/target.spm",
+      "sha256": "d97640f95e791715dadd7af2f87a22098d58b9efa03531588136dd4823a9a989"
+    }
+  },
+  "routes": {
+    "EN": ["zh-en"],
+    "JA": ["zh-ja"],
+    "KO": ["zh-en", "en-ko"],
+    "FR": ["zh-en", "en-fr"]
+  }
+}

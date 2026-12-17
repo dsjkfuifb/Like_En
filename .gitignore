@@ -1,0 +1,47 @@
+# Build artifacts
+build/
+out/
+BilingualIME-*.exe
+Like_En-*.exe
+vcpkg_installed/
+*.pdb
+*.ilk
+*.obj
+*.exp
+*.lib
+*.dll
+*.exe
+!windows/third_party/weasel/
+
+# Python / uv / local caches
+tools/.venv/
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Offline generated assets & large model weights (reproducible via tools/)
+assets/dicts/*.db
+assets/models/*/*.bin
+assets/models/*/*.model
+assets/models/*/*.spm
+assets/models/*/sentencepiece*
+assets/models/*/tokenizer*
+assets/models/*/vocab*
+assets/models/*/*vocabulary*.json
+assets/models/*/config.json
+assets/models/*/shared_vocabulary*
+assets/models/*/source_vocabulary*
+assets/models/*/target_vocabulary*
+assets/models/*/manifest.model.json
+assets/models/*/special_tokens_map.json
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

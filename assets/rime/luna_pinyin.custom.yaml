@@ -1,0 +1,73 @@
+# Bilingual-IME luna_pinyin override
+# Defaults to Simplified Chinese and direct-commit punctuation (e.g. '\' -> '、' without selection menu).
+patch:
+  "switches/@2/reset": 1
+  "recognizer/patterns/punct": ~
+  "punctuator/import_preset": ~
+  "punctuator/half_shape":
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    "\\": { commit: "、" }
+    "/": { commit: "/" }
+    "<": { commit: "《" }
+    ">": { commit: "》" }
+    "?": { commit: "？" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "'": { pair: [ "‘", "’" ] }
+    "\"": { pair: [ "“", "”" ] }
+    "|": { commit: "|" }
+    "`": { commit: "`" }
+    "~": { commit: "～" }
+    "!": { commit: "！" }
+    "@": { commit: "@" }
+    "#": { commit: "#" }
+    "%": { commit: "%" }
+    "$": { commit: "￥" }
+    "^": { commit: "……" }
+    "&": { commit: "&" }
+    "*": { commit: "*" }
+    "(": { commit: "（" }
+    ")": { commit: "）" }
+    "-": { commit: "-" }
+    "_": { commit: "——" }
+    "+": { commit: "+" }
+    "=": { commit: "=" }
+    "[": { commit: "【" }
+    "]": { commit: "】" }
+    "{": { commit: "{" }
+    "}": { commit: "}" }
+  "punctuator/full_shape":
+    " ": { commit: "　" }
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    "\\": { commit: "、" }
+    "/": { commit: "／" }
+    "<": { commit: "《" }
+    ">": { commit: "》" }
+    "?": { commit: "？" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "'": { pair: [ "‘", "’" ] }
+    "\"": { pair: [ "“", "”" ] }
+    "|": { commit: "｜" }
+    "`": { commit: "｀" }
+    "~": { commit: "～" }
+    "!": { commit: "！" }
+    "@": { commit: "＠" }
+    "#": { commit: "＃" }
+    "%": { commit: "％" }
+    "$": { commit: "￥" }
+    "^": { commit: "……" }
+    "&": { commit: "＆" }
+    "*": { commit: "＊" }
+    "(": { commit: "（" }
+    ")": { commit: "）" }
+    "-": { commit: "－" }
+    "_": { commit: "——" }
+    "+": { commit: "＋" }
+    "=": { commit: "＝" }
+    "[": { commit: "【" }
+    "]": { commit: "】" }
+    "{": { commit: "｛" }
+    "}": { commit: "｝" }

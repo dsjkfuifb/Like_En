@@ -1,0 +1,1699 @@
+diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
+index 4a104ab..b1f86c9 100644
+--- a/RimeWithWeasel/RimeWithWeasel.cpp
++++ b/RimeWithWeasel/RimeWithWeasel.cpp
+@@ -4,14 +4,31 @@
+ #include <WeaselConstants.h>
+ #include <WeaselStyleColor.h>
+ #include <WeaselUtility.h>
++#include "bilingual_bridge.hpp"
+ 
+ #include <filesystem>
++#include <fstream>
+ #include <map>
+ #include <array>
+ #include <vector>
+ #include <regex>
+ #include <rime_api.h>
+ 
++namespace {
++std::mutex g_bime_log_mutex;
++void BimeTelemetryLog(const std::string& msg) {
++  if (!IsWeaselLogEnabled())
++    return;
++  LOG(INFO) << "[BIME] " << msg;
++  std::lock_guard<std::mutex> lock(g_bime_log_mutex);
++  const auto log_path = WeaselLogPath() / L"bime_server.log";
++  std::ofstream ofs(log_path, std::ios::app | std::ios::binary);
++  if (ofs.is_open()) {
++    ofs << "[" << current_time() << "] [BIME] " << msg << "\n";
++  }
++}
++}  // namespace
++
+ #define TRANSPARENT_COLOR 0x00000000
+ 
+ using namespace weasel;
+@@ -34,7 +51,8 @@ RimeWithWeaselHandler::RimeWithWeaselHandler(UI* ui)
+       m_current_dark_mode(false),
+       m_global_ascii_mode(false),
+       m_show_notifications_time(1200),
+-      _UpdateUICallback(NULL) {
++      _UpdateUICallback(NULL),
++      m_bilingual(std::make_unique<bime::BilingualBridge>()) {
+   LOG(INFO) << "constructing RimeWithWeaselHandler";
+   m_ui->InServer() = true;
+   rime_api = rime_get_api();
+@@ -148,7 +166,26 @@ void RimeWithWeaselHandler::Initialize() {
+   m_last_schema_id.clear();
+ }
+ 
++void RimeWithWeaselHandler::InitializeBilingual(HWND server_hwnd,
++                                                UINT wm_translation_ready) {
++  if (!m_bilingual)
++    return;
++  wchar_t exe_path[MAX_PATH] = {0};
++  GetModuleFileNameW(NULL, exe_path, _countof(exe_path));
++  std::wstring exe_dir(exe_path);
++  const size_t pos = exe_dir.find_last_of(L"\\/");
++  if (pos != std::wstring::npos)
++    exe_dir.resize(pos);
++  const bool loaded =
++      m_bilingual->Initialize(server_hwnd, wm_translation_ready, exe_dir);
++  BimeTelemetryLog(std::string("init loaded=") + (loaded ? "1" : "0") +
++                   " lang=" + m_bilingual->GetLanguageBadge());
++}
++
+ void RimeWithWeaselHandler::Finalize() {
++  if (m_bilingual) {
++    m_bilingual->Shutdown();
++  }
+   m_active_session = 0;
+   m_disabled = true;
+   m_session_status_map.clear();
+@@ -222,6 +259,9 @@ DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
+   if (m_disabled)
+     return 0;
+   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
++  if (m_bilingual) {
++    m_bilingual->RemoveSession(ipc_id);
++  }
+   // TODO: force committing? otherwise current composition would be lost
+   rime_api->destroy_session(to_session_id(ipc_id));
+   m_session_status_map.erase(ipc_id);
+@@ -434,6 +474,9 @@ void RimeWithWeaselHandler::_ReadClientInfo(WeaselSessionId ipc_id,
+   // set app specific options
+   if (!app_name.empty()) {
+     rime_api->set_property(session_id, "client_app", app_name.c_str());
++    if (m_bilingual) {
++      m_bilingual->SetSessionAppName(ipc_id, app_name);
++    }
+ 
+     auto it = m_app_options.find(app_name);
+     if (it != m_app_options.end()) {
+@@ -513,6 +556,176 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+   _UpdateUICallback = cb;
+ }
+ 
++bool RimeWithWeaselHandler::CommitTranslation(DWORD candidate_index,
++                                              WeaselSessionId ipc_id,
++                                              EatLine eat) {
++  if (m_disabled || !eat)
++    return false;
++  auto it = m_session_status_map.find(ipc_id);
++  if (it == m_session_status_map.end() || !it->second.session_id)
++    return false;
++
++  SessionStatus& session_status = it->second;
++  RimeSessionId session_id = session_status.session_id;
++
++  RIME_STRUCT(RimeContext, ctx);
++  if (!rime_api->get_context(session_id, &ctx) || ctx.menu.num_candidates <= 0) {
++    rime_api->free_context(&ctx);
++    _Respond(ipc_id, eat);
++    return false;
++  }
++
++  const size_t idx =
++      (candidate_index == 0xFFFFFFFFu)
++          ? static_cast<size_t>(ctx.menu.highlighted_candidate_index)
++          : static_cast<size_t>(candidate_index);
++  if (idx >= static_cast<size_t>(ctx.menu.num_candidates)) {
++    rime_api->free_context(&ctx);
++    _Respond(ipc_id, eat);
++    return false;
++  }
++
++  const std::string cand_zh =
++      ctx.menu.candidates[idx].text ? ctx.menu.candidates[idx].text : "";
++  rime_api->free_context(&ctx);
++
++  std::string commit_utf8 =
++      (m_bilingual && m_bilingual->IsLoaded())
++          ? m_bilingual->ResolveCommitTranslation(ipc_id, idx, cand_zh)
++          : cand_zh;
++  if (commit_utf8.empty())
++    commit_utf8 = cand_zh;
++
++  rime_api->clear_composition(session_id);
++  if (m_bilingual) {
++    m_bilingual->OnCandidatesUpdated(ipc_id, {});
++  }
++
++  std::wstring body;
++  body.reserve(1024);
++  std::vector<const char*> actions;
++  actions.reserve(4);
++  actions.push_back("commit");
++  body.append(L"commit=").append(escape_string(u8tow(commit_utf8))).append(L"\n");
++
++  RIME_STRUCT(RimeStatus, status);
++  static const std::wstring Bool_wstring[] = {L"0", L"1"};
++  if (rime_api->get_status(session_id, &status)) {
++    actions.push_back("status");
++    body.append(L"status.ascii_mode=")
++        .append(Bool_wstring[!!status.is_ascii_mode])
++        .append(L"\n")
++        .append(L"status.composing=")
++        .append(Bool_wstring[!!status.is_composing])
++        .append(L"\n")
++        .append(L"status.disabled=")
++        .append(Bool_wstring[!!status.is_disabled])
++        .append(L"\n")
++        .append(L"status.full_shape=")
++        .append(Bool_wstring[!!status.is_full_shape])
++        .append(L"\n")
++        .append(L"status.schema_id=")
++        .append(status.schema_id ? u8tow(status.schema_id) : std::wstring())
++        .append(L"\n");
++    session_status.status = status;
++    rime_api->free_status(&status);
++  }
++
++  actions.push_back("config");
++  body.append(L"config.inline_preedit=")
++      .append(std::to_wstring((int)session_status.style.inline_preedit))
++      .append(L"\n");
++
++  if (!session_status.__synced) {
++    std::wstringstream ss;
++    boost::archive::text_woarchive oa(ss);
++    oa << session_status.style;
++    actions.push_back("style");
++    body.append(L"style=").append(ss.str()).append(L"\n");
++    session_status.__synced = true;
++  }
++
++  std::string actionList;
++  for (size_t i = 0; i < actions.size(); ++i) {
++    if (i > 0)
++      actionList += ',';
++    actionList += actions[i];
++  }
++  std::wstring header = std::wstring(L"action=") + u8tow(actionList) + L"\n";
++  if (!eat(header))
++    return false;
++  body.append(L".\n");
++  if (!eat(body))
++    return false;
++
++  if (m_bilingual && IsWeaselLogEnabled()) {
++    const auto st = m_bilingual->GetStats();
++    BimeTelemetryLog("commit_translation ipc_id=" + std::to_string(ipc_id) +
++                     " idx=" + std::to_string(idx) +
++                     " silent=" +
++                     (m_bilingual->IsSessionSilent(ipc_id) ? "1" : "0") +
++                     " tier1=" + std::to_string(st.tier1_calls) +
++                     " tier2_async=" + std::to_string(st.tier2_async_calls) +
++                     " tier2_sync=" + std::to_string(st.tier2_sync_calls));
++  }
++
++  _UpdateUI(ipc_id);
++  m_active_session = ipc_id;
++  return true;
++}
++
++void RimeWithWeaselHandler::CycleTargetLang(WeaselSessionId ipc_id) {
++  if (!m_bilingual)
++    return;
++  const WeaselSessionId target_ipc = ipc_id ? ipc_id : m_active_session;
++  const bime_lang_t lang = m_bilingual->CycleLanguage(target_ipc);
++  BimeTelemetryLog("cycle_lang ipc_id=" + std::to_string(target_ipc) +
++                   " lang_enum=" + std::to_string(static_cast<int>(lang)) +
++                   " badge=" + m_bilingual->GetLanguageBadge());
++  if (target_ipc &&
++      m_session_status_map.find(target_ipc) != m_session_status_map.end()) {
++    _UpdateUI(target_ipc);
++  } else {
++    _SyncBilingualUIState();
++  }
++}
++
++void RimeWithWeaselHandler::SetPasswordMode(bool is_password,
++                                            WeaselSessionId ipc_id) {
++  if (!m_bilingual)
++    return;
++  const WeaselSessionId target_ipc = ipc_id ? ipc_id : m_active_session;
++  m_bilingual->SetSessionPasswordMode(target_ipc, is_password);
++  BimeTelemetryLog("password_mode ipc_id=" + std::to_string(target_ipc) +
++                   " is_password=" + (is_password ? "1" : "0"));
++  _SyncBilingualUIState();
++  if (m_ui && m_ui->IsShown()) {
++    m_ui->Refresh();
++  }
++}
++
++void RimeWithWeaselHandler::OnTranslationReady(UINT64 seq_id) {
++  if (!m_bilingual)
++    return;
++  const bool updated = m_bilingual->OnTranslationReady(seq_id);
++  if (IsWeaselLogEnabled()) {
++    const auto st = m_bilingual->GetStats();
++    BimeTelemetryLog("translation_ready seq=" + std::to_string(seq_id) +
++                     " updated=" + (updated ? "1" : "0") +
++                     " async_ready=" + std::to_string(st.async_ready_msgs));
++  }
++  if (updated && m_ui) {
++    _SyncBilingualUIState();
++    m_ui->Refresh();
++  }
++}
++
++void RimeWithWeaselHandler::OnIdleTick() {
++  if (m_bilingual) {
++    m_bilingual->NotifyIdleTick();
++  }
++}
++
+ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+   HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
+   bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
+@@ -522,6 +735,24 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+   return deployer_detected;
+ }
+ 
++void RimeWithWeaselHandler::_SyncBilingualUIState() {
++  if (!m_ui)
++    return;
++  weasel::BilingualOverlayState overlay;
++  if (m_bilingual) {
++    const bime::BilingualUIState src = m_bilingual->GetUIState();
++    overlay.sub_texts = src.sub_texts;
++    overlay.lang_badge = src.lang_badge;
++    overlay.max_sub_width_px = src.config.max_sub_width_px;
++    overlay.long_sentence_chars = src.config.long_sentence_chars;
++    overlay.long_sentence_sub_width_px = src.config.long_sentence_sub_width_px;
++    overlay.sub_font_scale = src.config.sub_font_scale;
++    overlay.sub_text_color_rgb = src.config.sub_text_color_rgb;
++    overlay.sub_text_highlight_color_rgb = src.config.sub_text_highlight_color_rgb;
++  }
++  m_ui->SetBilingualUIState(overlay);
++}
++
+ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+   // if m_ui nullptr, _UpdateUI meaningless
+   if (!m_ui)
+@@ -545,6 +776,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+ 
+   if (!_ShowMessage(weasel_context, weasel_status)) {
+     m_ui->Hide();
++    _SyncBilingualUIState();
+     m_ui->Update(weasel_context, weasel_status);
+   }
+ 
+@@ -801,6 +1033,29 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+     if (has_candidates) {
+       _GetCandidateInfo(cinfo, ctx);
+     }
++    if (m_bilingual) {
++      std::vector<std::string> cands;
++      if (is_composing && has_candidates) {
++        cands.reserve(ctx.menu.num_candidates);
++        for (int i = 0; i < ctx.menu.num_candidates; ++i) {
++          cands.emplace_back(ctx.menu.candidates[i].text
++                                 ? ctx.menu.candidates[i].text
++                                 : "");
++        }
++      }
++      m_bilingual->OnCandidatesUpdated(ipc_id, cands);
++      if (IsWeaselLogEnabled()) {
++        const auto st = m_bilingual->GetStats();
++        BimeTelemetryLog("candidates ipc_id=" + std::to_string(ipc_id) +
++                         " count=" + std::to_string(cands.size()) +
++                         " silent=" +
++                         (m_bilingual->IsSessionSilent(ipc_id) ? "1" : "0") +
++                         " tier1=" + std::to_string(st.tier1_calls) +
++                         " tier2_async=" +
++                         std::to_string(st.tier2_async_calls) +
++                         " tier2_sync=" + std::to_string(st.tier2_sync_calls));
++      }
++    }
+     if (is_composing) {
+       const auto& preedit = ctx.composition.preedit;
+       const auto& start = ctx.composition.sel_start;
+diff --git a/RimeWithWeasel/RimeWithWeasel.vcxproj b/RimeWithWeasel/RimeWithWeasel.vcxproj
+index ac5b0bf..3632e15 100644
+--- a/RimeWithWeasel/RimeWithWeasel.vcxproj
++++ b/RimeWithWeasel/RimeWithWeasel.vcxproj
+@@ -132,7 +132,7 @@
+   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -147,7 +147,7 @@
+   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -163,7 +163,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -179,7 +179,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -197,7 +197,7 @@
+     </Midl>
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -213,7 +213,7 @@
+     <Midl />
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -232,7 +232,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -248,7 +248,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);$(SolutionDir)\librime\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -260,6 +260,16 @@
+     </ClCompile>
+   </ItemDefinitionGroup>
+   <ItemGroup>
++    <ClCompile Include="..\..\..\bilingual_bridge\bilingual_bridge.cpp">
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|ARM'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM'">NotUsing</PrecompiledHeader>
++    </ClCompile>
+     <ClCompile Include="RimeWithWeasel.cpp" />
+     <ClCompile Include="stdafx.cpp">
+       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">Create</PrecompiledHeader>
+diff --git a/WeaselIPC/WeaselClientImpl.cpp b/WeaselIPC/WeaselClientImpl.cpp
+index 26122ad..dac22c4 100644
+--- a/WeaselIPC/WeaselClientImpl.cpp
++++ b/WeaselIPC/WeaselClientImpl.cpp
+@@ -103,6 +103,26 @@ bool ClientImpl::ChangePage(bool backward) {
+   return ret != 0;
+ }
+ 
++bool ClientImpl::CommitTranslation(DWORD candidate_index) {
++  if (!_Active())
++    return false;
++  LRESULT ret = _SendMessage(WEASEL_IPC_COMMIT_TRANSLATION, candidate_index,
++                             session_id);
++  return ret != 0;
++}
++
++void ClientImpl::CycleTargetLang() {
++  if (!_Connected())
++    return;
++  _SendMessage(WEASEL_IPC_CYCLE_TARGET_LANG, 0, session_id);
++}
++
++void ClientImpl::SetPasswordMode(bool is_password) {
++  if (!_Connected())
++    return;
++  _SendMessage(WEASEL_IPC_SET_PASSWORD_MODE, is_password ? 1 : 0, session_id);
++}
++
+ void ClientImpl::UpdateInputPosition(RECT const& rc) {
+   if (!_Active())
+     return;
+@@ -244,6 +264,18 @@ bool Client::ChangePage(bool backward) {
+   return m_pImpl->ChangePage(backward);
+ }
+ 
++bool Client::CommitTranslation(DWORD candidate_index) {
++  return m_pImpl->CommitTranslation(candidate_index);
++}
++
++void Client::CycleTargetLang() {
++  m_pImpl->CycleTargetLang();
++}
++
++void Client::SetPasswordMode(bool is_password) {
++  m_pImpl->SetPasswordMode(is_password);
++}
++
+ void Client::UpdateInputPosition(RECT const& rc) {
+   m_pImpl->UpdateInputPosition(rc);
+ }
+diff --git a/WeaselIPC/WeaselClientImpl.h b/WeaselIPC/WeaselClientImpl.h
+index 7602792..c76ab43 100644
+--- a/WeaselIPC/WeaselClientImpl.h
++++ b/WeaselIPC/WeaselClientImpl.h
+@@ -23,6 +23,9 @@ class ClientImpl {
+   bool SelectCandidateOnCurrentPage(size_t index);
+   bool HighlightCandidateOnCurrentPage(size_t index);
+   bool ChangePage(bool backward);
++  bool CommitTranslation(DWORD candidate_index);
++  void CycleTargetLang();
++  void SetPasswordMode(bool is_password);
+   void UpdateInputPosition(RECT const& rc);
+   void FocusIn();
+   void FocusOut();
+diff --git a/WeaselIPCServer/WeaselServerImpl.cpp b/WeaselIPCServer/WeaselServerImpl.cpp
+index 6feae21..2a96659 100644
+--- a/WeaselIPCServer/WeaselServerImpl.cpp
++++ b/WeaselIPCServer/WeaselServerImpl.cpp
+@@ -70,6 +70,7 @@ LRESULT ServerImpl::OnCreate(UINT uMsg,
+                              BOOL& bHandled) {
+   // not neccessary...
+   ::SetWindowText(m_hWnd, WEASEL_IPC_WINDOW);
++  ::SetTimer(m_hWnd, 1001, 60000, NULL);
+   return 0;
+ }
+ 
+@@ -85,6 +86,7 @@ LRESULT ServerImpl::OnDestroy(UINT uMsg,
+                               WPARAM wParam,
+                               LPARAM lParam,
+                               BOOL& bHandled) {
++  ::KillTimer(m_hWnd, 1001);
+   bHandled = FALSE;
+   return 1;
+ }
+@@ -144,6 +146,30 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
+   return 0;
+ }
+ 
++LRESULT ServerImpl::OnTimer(UINT uMsg,
++                            WPARAM wParam,
++                            LPARAM lParam,
++                            BOOL& bHandled) {
++  if (wParam == 1001) {
++    if (m_pRequestHandler) {
++      m_pRequestHandler->OnIdleTick();
++    }
++    return 0;
++  }
++  bHandled = FALSE;
++  return 0;
++}
++
++LRESULT ServerImpl::OnTranslationReady(UINT uMsg,
++                                       WPARAM wParam,
++                                       LPARAM lParam,
++                                       BOOL& bHandled) {
++  if (m_pRequestHandler) {
++    m_pRequestHandler->OnTranslationReady(static_cast<UINT64>(wParam));
++  }
++  return 0;
++}
++
+ DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
+                             DWORD wParam,
+                             DWORD lParam) {
+@@ -374,6 +400,37 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
+   return 0;
+ }
+ 
++DWORD ServerImpl::OnCommitTranslation(WEASEL_IPC_COMMAND uMsg,
++                                      DWORD wParam,
++                                      DWORD lParam) {
++  if (m_pRequestHandler) {
++    auto eat = [this](std::wstring& msg) -> bool {
++      *channel << msg;
++      return true;
++    };
++    return m_pRequestHandler->CommitTranslation(wParam, lParam, eat) ? 1 : 0;
++  }
++  return 0;
++}
++
++DWORD ServerImpl::OnCycleTargetLang(WEASEL_IPC_COMMAND uMsg,
++                                    DWORD wParam,
++                                    DWORD lParam) {
++  if (m_pRequestHandler) {
++    m_pRequestHandler->CycleTargetLang(lParam);
++  }
++  return 0;
++}
++
++DWORD ServerImpl::OnSetPasswordMode(WEASEL_IPC_COMMAND uMsg,
++                                    DWORD wParam,
++                                    DWORD lParam) {
++  if (m_pRequestHandler) {
++    m_pRequestHandler->SetPasswordMode(wParam != 0, lParam);
++  }
++  return 0;
++}
++
+ #define MAP_PIPE_MSG_HANDLE(__msg, __wParam, __lParam) \
+   {                                                    \
+     auto lParam = __lParam;                            \
+@@ -412,6 +469,9 @@ void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
+   PIPE_MSG_HANDLE(WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+                   OnHighlightCandidateOnCurrentPage);
+   PIPE_MSG_HANDLE(WEASEL_IPC_CHANGE_PAGE, OnChangePage);
++  PIPE_MSG_HANDLE(WEASEL_IPC_COMMIT_TRANSLATION, OnCommitTranslation);
++  PIPE_MSG_HANDLE(WEASEL_IPC_CYCLE_TARGET_LANG, OnCycleTargetLang);
++  PIPE_MSG_HANDLE(WEASEL_IPC_SET_PASSWORD_MODE, OnSetPasswordMode);
+   PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
+   END_MAP_PIPE_MSG_HANDLE(result);
+ 
+diff --git a/WeaselIPCServer/WeaselServerImpl.h b/WeaselIPCServer/WeaselServerImpl.h
+index e826d06..90e92e8 100644
+--- a/WeaselIPCServer/WeaselServerImpl.h
++++ b/WeaselIPCServer/WeaselServerImpl.h
+@@ -28,7 +28,9 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
+   MESSAGE_HANDLER(WM_DWMCOLORIZATIONCOLORCHANGED, OnColorChange)
+   MESSAGE_HANDLER(WM_SETTINGCHANGE, OnColorChange)
+   MESSAGE_HANDLER(WM_COMMAND, OnCommand)
++  MESSAGE_HANDLER(WM_TIMER, OnTimer)
+   MESSAGE_HANDLER(WM_WEASEL_SERVICE_NOTIFY, OnServiceNotifyMessage)
++  MESSAGE_HANDLER(WM_WEASEL_TRANSLATION_READY, OnTranslationReady)
+   END_MSG_MAP()
+ 
+   LRESULT OnColorChange(UINT uMsg,
+@@ -51,6 +53,11 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
+                                  WPARAM wParam,
+                                  LPARAM lParam,
+                                  BOOL& bHandled);
++  LRESULT OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
++  LRESULT OnTranslationReady(UINT uMsg,
++                             WPARAM wParam,
++                             LPARAM lParam,
++                             BOOL& bHandled);
+   DWORD OnCommand(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnEcho(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+   DWORD OnStartSession(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+@@ -75,6 +82,11 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
+                                           DWORD wParam,
+                                           DWORD lParam);
+   DWORD OnChangePage(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
++  DWORD OnCommitTranslation(WEASEL_IPC_COMMAND uMsg,
++                            DWORD wParam,
++                            DWORD lParam);
++  DWORD OnCycleTargetLang(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
++  DWORD OnSetPasswordMode(WEASEL_IPC_COMMAND uMsg, DWORD wParam, DWORD lParam);
+ 
+  public:
+   ServerImpl();
+diff --git a/WeaselServer/WeaselServerApp.cpp b/WeaselServer/WeaselServerApp.cpp
+index 66136fb..cdd098a 100644
+--- a/WeaselServer/WeaselServerApp.cpp
++++ b/WeaselServer/WeaselServerApp.cpp
+@@ -41,6 +41,8 @@ int WeaselServerApp::Run() {
+ 
+   LOG(INFO) << "initializing Rime handler";
+   m_handler->Initialize();
++  m_handler->InitializeBilingual(m_server.GetHWnd(),
++                                 WM_WEASEL_TRANSLATION_READY);
+   LOG(INFO) << "Rime handler initialized";
+   m_handler->OnUpdateUI([this]() { tray_icon.RequestRefresh(); });
+ 
+diff --git a/WeaselTSF/KeyEventSink.cpp b/WeaselTSF/KeyEventSink.cpp
+index 6a18c13..d100c50 100644
+--- a/WeaselTSF/KeyEventSink.cpp
++++ b/WeaselTSF/KeyEventSink.cpp
+@@ -83,6 +83,62 @@ STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
+  *  and for OnKeyDown() to check if the key has already been sent to the server.
+  */
+ 
++bool WeaselTSF::_HandleBilingualHotkey(ITfContext* pContext,
++                                       WPARAM wParam,
++                                       BOOL* pfEaten) {
++  if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
++    return false;
++  }
++  if (!GetKeyboardState(_lpbKeyState)) {
++    return false;
++  }
++  const bool shiftDown = (_lpbKeyState[VK_SHIFT] & 0x80) != 0;
++  const bool ctrlDown = (_lpbKeyState[VK_CONTROL] & 0x80) != 0;
++  const bool altDown = (_lpbKeyState[VK_MENU] & 0x80) != 0;
++  const bool winDown = ((_lpbKeyState[VK_LWIN] & 0x80) != 0) ||
++                       ((_lpbKeyState[VK_RWIN] & 0x80) != 0);
++
++  if (wParam == 'L' && ctrlDown && shiftDown && !altDown && !winDown) {
++    if (_EnsureServerConnected()) {
++      m_client.CycleTargetLang();
++    }
++    *pfEaten = TRUE;
++    return true;
++  }
++
++  const bool composing = (_IsComposing() || _status.composing);
++  if (!composing || ctrlDown || altDown || winDown || !shiftDown) {
++    return false;
++  }
++
++  if (wParam == VK_SPACE) {
++    _SyncPasswordMode(pContext);
++    if (_EnsureServerConnected()) {
++      m_client.CommitTranslation(0xFFFFFFFFu);
++      *pfEaten = TRUE;
++      _UpdateComposition(pContext);
++    } else {
++      *pfEaten = FALSE;
++    }
++    return true;
++  }
++
++  if (wParam >= '1' && wParam <= '5') {
++    _SyncPasswordMode(pContext);
++    if (_EnsureServerConnected()) {
++      const DWORD idx = static_cast<DWORD>(wParam - '1');
++      m_client.CommitTranslation(idx);
++      *pfEaten = TRUE;
++      _UpdateComposition(pContext);
++    } else {
++      *pfEaten = FALSE;
++    }
++    return true;
++  }
++
++  return false;
++}
++
+ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
+                                       WPARAM wParam,
+                                       LPARAM lParam,
+@@ -92,6 +148,12 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
+     *pfEaten = TRUE;
+     return S_OK;
+   }
++  _SyncPasswordMode(pContext);
++  if (_HandleBilingualHotkey(pContext, wParam, pfEaten)) {
++    if (*pfEaten)
++      _fTestKeyDownPending = TRUE;
++    return S_OK;
++  }
+   _ProcessKeyEvent(wParam, lParam, pfEaten);
+   _UpdateComposition(pContext);
+   if (*pfEaten)
+@@ -108,6 +170,10 @@ STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
+     _fTestKeyDownPending = FALSE;
+     *pfEaten = TRUE;
+   } else {
++    _SyncPasswordMode(pContext);
++    if (_HandleBilingualHotkey(pContext, wParam, pfEaten)) {
++      return S_OK;
++    }
+     _ProcessKeyEvent(wParam, lParam, pfEaten);
+     _UpdateComposition(pContext);
+   }
+diff --git a/WeaselTSF/ThreadMgrEventSink.cpp b/WeaselTSF/ThreadMgrEventSink.cpp
+index cc49a0f..1535fad 100644
+--- a/WeaselTSF/ThreadMgrEventSink.cpp
++++ b/WeaselTSF/ThreadMgrEventSink.cpp
+@@ -12,6 +12,12 @@ STDMETHODIMP WeaselTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
+ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
+                                    ITfDocumentMgr* pDocMgrPrevFocus) {
+   _InitTextEditSink(pDocMgrFocus);
++  if (pDocMgrFocus) {
++    com_ptr<ITfContext> pFocusContext;
++    if (SUCCEEDED(pDocMgrFocus->GetTop(&pFocusContext)) && pFocusContext) {
++      _SyncPasswordMode(pFocusContext);
++    }
++  }
+ 
+   com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
+   com_ptr<ITfContext> pTfContext = _GetUIContextDocument();
+diff --git a/WeaselTSF/WeaselTSF.cpp b/WeaselTSF/WeaselTSF.cpp
+index 51a9688..459f567 100644
+--- a/WeaselTSF/WeaselTSF.cpp
++++ b/WeaselTSF/WeaselTSF.cpp
+@@ -9,6 +9,7 @@
+ #include "LanguageBar.h"
+ #include "Compartment.h"
+ #include "ResponseParser.h"
++#include "password_scope.hpp"
+ 
+ static void error_message(const WCHAR* msg) {
+   static DWORD next_tick = 0;
+@@ -224,6 +225,18 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
+   return S_OK;
+ }
+ 
++void WeaselTSF::_SyncPasswordMode(ITfContext* pContext) {
++  if (!pContext)
++    return;
++  bool is_pw = bime::IsPasswordInputScope(pContext, _tfClientId);
++  if (is_pw != _isPasswordMode) {
++    _isPasswordMode = is_pw;
++    if (_EnsureServerConnected()) {
++      m_client.SetPasswordMode(_isPasswordMode);
++    }
++  }
++}
++
+ void WeaselTSF::_Reconnect() {
+   m_client.Disconnect();
+   m_client.Connect(NULL);
+@@ -233,6 +246,9 @@ void WeaselTSF::_Reconnect() {
+   if (ok) {
+     _UpdateLanguageBar(_status);
+   }
++  if (_isPasswordMode) {
++    m_client.SetPasswordMode(true);
++  }
+ }
+ 
+ static unsigned int retry = 0;
+diff --git a/WeaselTSF/WeaselTSF.h b/WeaselTSF/WeaselTSF.h
+index 69cb578..867cb32 100644
+--- a/WeaselTSF/WeaselTSF.h
++++ b/WeaselTSF/WeaselTSF.h
+@@ -175,6 +175,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+   BOOL _InitKeyEventSink();
+   void _UninitKeyEventSink();
+   void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
++  void _SyncPasswordMode(ITfContext* pContext);
++  bool _HandleBilingualHotkey(ITfContext* pContext,
++                              WPARAM wParam,
++                              BOOL* pfEaten);
+ 
+   BOOL _InitPreservedKey();
+   void _UninitPreservedKey();
+@@ -241,4 +245,5 @@ class WeaselTSF : public ITfTextInputProcessorEx,
+   std::shared_ptr<weasel::Context> _pendingUIContext;
+   weasel::Status _pendingUIStatus;
+   bool _hasPendingUI = false;
++  bool _isPasswordMode = false;
+ };
+diff --git a/WeaselTSF/WeaselTSF.vcxproj b/WeaselTSF/WeaselTSF.vcxproj
+index 3ed8045..822c17b 100644
+--- a/WeaselTSF/WeaselTSF.vcxproj
++++ b/WeaselTSF/WeaselTSF.vcxproj
+@@ -164,7 +164,7 @@
+   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -194,7 +194,7 @@
+   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -222,7 +222,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -256,7 +256,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -291,7 +291,7 @@
+     </Midl>
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -324,7 +324,7 @@
+     <Midl />
+     <ClCompile>
+       <Optimization>Disabled</Optimization>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <MinimalRebuild>true</MinimalRebuild>
+       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+@@ -359,7 +359,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -394,7 +394,7 @@
+     <ClCompile>
+       <Optimization>MaxSpeed</Optimization>
+       <IntrinsicFunctions>true</IntrinsicFunctions>
+-      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>$(SolutionDir)\include;$(SolutionDir)..\..\bilingual_bridge;$(BOOST_ROOT);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+       <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;WEASELTSF_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+       <FunctionLevelLinking>true</FunctionLevelLinking>
+@@ -424,6 +424,16 @@
+     </Manifest>
+   </ItemDefinitionGroup>
+   <ItemGroup>
++    <ClCompile Include="..\..\..\bilingual_bridge\password_scope.cpp">
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|ARM'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>
++      <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM'">NotUsing</PrecompiledHeader>
++    </ClCompile>
+     <ClCompile Include="CandidateList.cpp" />
+     <ClCompile Include="Compartment.cpp" />
+     <ClCompile Include="Composition.cpp" />
+diff --git a/WeaselUI/FullScreenLayout.cpp b/WeaselUI/FullScreenLayout.cpp
+index 71ca4ae..13fa770 100644
+--- a/WeaselUI/FullScreenLayout.cpp
++++ b/WeaselUI/FullScreenLayout.cpp
+@@ -75,6 +75,16 @@ void weasel::FullScreenLayout::DoLayout() {
+     _candidateCommentRects[i].OffsetRect(offsetx, offsety);
+     _candidateRects[i] = m_layout->GetCandidateRect(i);
+     _candidateRects[i].OffsetRect(offsetx, offsety);
++    _candidateSubTextRects[i] = m_layout->GetCandidateSubTextRect(i);
++    if (!_candidateSubTextRects[i].IsRectNull()) {
++      _candidateSubTextRects[i].OffsetRect(offsetx, offsety);
++    }
++    _candidateSubTextMaxWidths[i] = m_layout->GetCandidateSubTextMaxWidth(i);
++  }
++  _hasBilingualSubTexts = m_layout->HasBilingualSubTexts();
++  _bilingualBadgeRect = m_layout->GetBilingualBadgeRect();
++  if (!_bilingualBadgeRect.IsRectNull()) {
++    _bilingualBadgeRect.OffsetRect(offsetx, offsety);
+   }
+   _statusIconRect = m_layout->GetStatusIconRect();
+   // VERTICAL_TEXT_FULLSCREEN with non-empty aux hides the icon;
+diff --git a/WeaselUI/FullScreenLayout.h b/WeaselUI/FullScreenLayout.h
+index 8ca8624..d597aab 100644
+--- a/WeaselUI/FullScreenLayout.h
++++ b/WeaselUI/FullScreenLayout.h
+@@ -10,8 +10,9 @@ class FullScreenLayout : public StandardLayout {
+                    const Status& status,
+                    const CRect& inputPos,
+                    the<Layout> layout,
+-                   an<D2D>& pD2D)
+-      : StandardLayout(style, context, status, pD2D),
++                   an<D2D>& pD2D,
++                   const BilingualOverlayState& bilingual = BilingualOverlayState{})
++      : StandardLayout(style, context, status, pD2D, bilingual),
+         mr_inputPos(inputPos),
+         m_layout(std::move(layout)) {}
+ 
+diff --git a/WeaselUI/HorizontalLayout.cpp b/WeaselUI/HorizontalLayout.cpp
+index a66a7a8..0895955 100644
+--- a/WeaselUI/HorizontalLayout.cpp
++++ b/WeaselUI/HorizontalLayout.cpp
+@@ -1,9 +1,18 @@
+ #include "HorizontalLayout.h"
++#include "../../../bilingual_bridge/bilingual_layout.hpp"
++#include <cmath>
+ #include <vector>
+ 
+ using namespace weasel;
+ 
+ void HorizontalLayout::DoLayout() {
++  _bilingualBadgeRect.SetRectEmpty();
++  _hasBilingualSubTexts = false;
++  for (int i = 0; i < MAX_CANDIDATES_COUNT; ++i) {
++    _candidateSubTextRects[i].SetRectEmpty();
++    _candidateSubTextMaxWidths[i] = 0;
++  }
++
+   int width = offsetX + real_margin_x, height = offsetY + real_margin_y;
+   int w = offsetX + real_margin_x;
+ 
+@@ -14,6 +23,36 @@ void HorizontalLayout::DoLayout() {
+   int pgw = 0, pgh = 0;
+   _CalcPageIndicator(false, pgw, pgh);
+ 
++  // Prepare bilingual layout format + badge metrics before laying out Row 0 / Row 1.
++  bime::BilingualUIConfig bimeCfg;
++  bimeCfg.max_sub_width_px = _bilingual.max_sub_width_px;
++  bimeCfg.long_sentence_chars = _bilingual.long_sentence_chars;
++  bimeCfg.long_sentence_sub_width_px = _bilingual.long_sentence_sub_width_px;
++  bimeCfg.sub_font_scale = _bilingual.sub_font_scale;
++  bimeCfg.sub_text_color_rgb = _bilingual.sub_text_color_rgb;
++  bimeCfg.sub_text_highlight_color_rgb = _bilingual.sub_text_highlight_color_rgb;
++
++  Microsoft::WRL::ComPtr<IDWriteTextFormat1> subFormat;
++  Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsisSign;
++  const float dpiLayout = _pD2D ? _pD2D->m_dpiScaleLayout : 1.0f;
++  const float dpiFontPt = _pD2D ? _pD2D->m_dpiScaleFontPoint : (96.0f / 72.0f);
++  if (_pD2D && _pD2D->m_pWriteFactory &&
++      (!_bilingual.sub_texts.empty() || !_bilingual.lang_badge.empty())) {
++    bime::CreateSubTextFormat(_pD2D->m_pWriteFactory.Get(), _style.font_face,
++                              _style.font_point, dpiFontPt,
++                              bimeCfg.sub_font_scale, subFormat.GetAddressOf(),
++                              ellipsisSign.GetAddressOf());
++  }
++
++  SIZE badgeSize{0, 0};
++  if (subFormat && _pD2D && _pD2D->m_pWriteFactory &&
++      !_bilingual.lang_badge.empty()) {
++    badgeSize = bime::MeasureLanguageBadge(
++        _pD2D->m_pWriteFactory.Get(), subFormat.Get(), _bilingual.lang_badge);
++  }
++  const int badgeGap =
++      MAX(4, static_cast<int>(std::lround(6.0f * dpiLayout)));
++
+   /* Preedit */
+   if (!IsInlinePreedit() && !_context.preedit.str.empty()) {
+     _LayoutInlineRect(_preeditSize, false, true, pgw, pgh, w, width, height,
+@@ -26,9 +65,53 @@ void HorizontalLayout::DoLayout() {
+                       _auxiliaryRect);
+   }
+ 
++  const bool showBadge =
++      (badgeSize.cx > 0 && badgeSize.cy > 0) &&
++      (candidates_count > 0 ||
++       (!IsInlinePreedit() && !_context.preedit.str.empty()));
++  int row0Top = 0;
++  int row0Bottom = 0;
++  int row0RightContent = offsetX + real_margin_x;
++  if (!_preeditRect.IsRectNull()) {
++    row0Top = _preeditRect.top;
++    row0Bottom = _preeditRect.bottom;
++    row0RightContent = _preeditRect.right;
++  } else if (!_auxiliaryRect.IsRectNull()) {
++    row0Top = _auxiliaryRect.top;
++    row0Bottom = _auxiliaryRect.bottom;
++    row0RightContent = _auxiliaryRect.right;
++  } else if (showBadge && candidates_count > 0) {
++    row0Top = height;
++    row0Bottom = height + badgeSize.cy;
++    row0RightContent = offsetX + real_margin_x;
++    height += badgeSize.cy + MAX(2, _style.spacing / 2);
++  }
++
++  std::vector<bime::SubTextMetrics> subMetrics(candidates_count);
++  if (subFormat && _pD2D && _pD2D->m_pWriteFactory) {
++    for (int i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; ++i) {
++      if (i < static_cast<int>(_bilingual.sub_texts.size()) &&
++          !_bilingual.sub_texts[i].empty()) {
++        subMetrics[i] = bime::MeasureSubText(
++            _pD2D->m_pWriteFactory.Get(), subFormat.Get(), ellipsisSign.Get(),
++            candidates.at(i).str, _bilingual.sub_texts[i],
++            static_cast<size_t>(i), bimeCfg, dpiLayout);
++        if (subMetrics[i].has_text) {
++          _hasBilingualSubTexts = true;
++        }
++      }
++    }
++  }
++  const int subLineGap =
++      _hasBilingualSubTexts ? bime::ComputeSubLineGap(dpiLayout) : 0;
++
+   int row_cnt = 0;
+   int max_width_of_rows = 0;
+   std::vector<int> height_of_rows(candidates_count);
++  std::vector<int> row1_height_of_rows(candidates_count);
++  std::vector<int> row2_height_of_rows(candidates_count);
++  std::vector<bool> row_has_sub(candidates_count, false);
++  std::vector<int> col_right_of(candidates_count, 0);
+   std::vector<int> row_of_candidate(candidates_count);
+   std::vector<int> mintop_of_rows(candidates_count);
+   // only when there are candidates
+@@ -69,16 +152,30 @@ void HorizontalLayout::DoLayout() {
+       } else /* Used for highlighted candidate calculation below */
+         _candidateCommentRects[i].SetRect(w, height, w, height + textSize.cy);
+ 
++      /* Row 2 sub-text aligned with first char of candidate text */
++      const int sub_left = _candidateTextRects[i].left;
++      const int sub_w = subMetrics[i].has_text ? subMetrics[i].width : 0;
++      int col_right = MAX(_candidateCommentRects[i].right, sub_left + sub_w);
++      col_right_of[i] = col_right;
++      _candidateSubTextMaxWidths[i] =
++          subMetrics[i].has_text ? subMetrics[i].max_width_px : 0;
++      if (subMetrics[i].has_text) {
++        _candidateSubTextRects[i].SetRect(sub_left, height, sub_left + sub_w,
++                                          height + subMetrics[i].height);
++      } else {
++        _candidateSubTextRects[i].SetRectEmpty();
++      }
++      w = col_right;
++      current_cand_width = col_right - _candidateLabelRects[i].left;
++
+       int base_left = (i == id) ? _candidateLabelRects[i].left - base_offset
+                                 : _candidateLabelRects[i].left;
+       // if not the first candidate of current row, and current candidate's
+       // right > _style.max_width
+       if (_style.max_width > 0 && (base_left > real_margin_x + offsetX) &&
+-          (_candidateCommentRects[i].right - offsetX + real_margin_x >
+-           _style.max_width)) {
++          (col_right - offsetX + real_margin_x > _style.max_width)) {
+         // max_width_of_rows current row
+-        max_width_of_rows =
+-            MAX(max_width_of_rows, _candidateCommentRects[i - 1].right);
++        max_width_of_rows = MAX(max_width_of_rows, col_right_of[i - 1]);
+         w = offsetX + real_margin_x + (i == id ? base_offset : 0);
+         int ofx = w - _candidateLabelRects[i].left;
+         int ofy = height_of_rows[row_cnt] + _style.candidate_spacing;
+@@ -86,51 +183,71 @@ void HorizontalLayout::DoLayout() {
+         _candidateLabelRects[i].OffsetRect(ofx, ofy);
+         _candidateTextRects[i].OffsetRect(ofx, ofy);
+         _candidateCommentRects[i].OffsetRect(ofx, ofy);
++        if (!_candidateSubTextRects[i].IsRectNull()) {
++          _candidateSubTextRects[i].OffsetRect(ofx, ofy);
++        }
++        col_right_of[i] += ofx;
+         // max width of next row, if it's the last candidate, make sure
+         // max_width_of_rows calc right
+-        max_width_of_rows =
+-            MAX(max_width_of_rows, _candidateCommentRects[i].right);
++        max_width_of_rows = MAX(max_width_of_rows, col_right_of[i]);
+         mintop_of_rows[row_cnt] = height;
+         height += ofy;
+         // re calc rect position, decrease offsetX for origin
+         w += current_cand_width;
+         row_cnt++;
+       } else
+-        max_width_of_rows = MAX(max_width_of_rows, w);
+-      // calculate height of current row is the max of three rects
++        max_width_of_rows = MAX(max_width_of_rows, col_right_of[i]);
++      // calculate height of current row across Row 1 + Row 2
+       mintop_of_rows[row_cnt] = height;
+-      height_of_rows[row_cnt] = MAX(
+-          height_of_rows[row_cnt], _candidateLabelRects[i].Height(),
+-          _candidateTextRects[i].Height(), _candidateCommentRects[i].Height());
++      const int row1_h = MAX(_candidateLabelRects[i].Height(),
++                             _candidateTextRects[i].Height(),
++                             _candidateCommentRects[i].Height());
++      row1_height_of_rows[row_cnt] = MAX(row1_height_of_rows[row_cnt], row1_h);
++      if (subMetrics[i].has_text) {
++        row_has_sub[row_cnt] = true;
++        row2_height_of_rows[row_cnt] =
++            MAX(row2_height_of_rows[row_cnt], subMetrics[i].height);
++      }
++      height_of_rows[row_cnt] =
++          row1_height_of_rows[row_cnt] +
++          (row_has_sub[row_cnt] ? (subLineGap + row2_height_of_rows[row_cnt])
++                                : 0);
+       // set row info of current candidate
+       row_of_candidate[i] = row_cnt;
+     }
+ 
+-    // reposition for alignment, exp when rect height not equal to
+-    // height_of_rows
++    // reposition for alignment, exp when rect height not equal to Row 1 height
+     for (auto i = 0; i < candidates_count && i < MAX_CANDIDATES_COUNT; ++i) {
+       int base_left = (i == id) ? _candidateLabelRects[i].left - base_offset
+                                 : _candidateLabelRects[i].left;
+-      const int height_of_current_raw = height_of_rows[row_of_candidate[i]];
++      const int r = row_of_candidate[i];
++      const int row1_h = row1_height_of_rows[r];
++      const int height_of_current_raw = height_of_rows[r];
+       _candidateRects[i].SetRect(
+-          base_left, mintop_of_rows[row_of_candidate[i]],
+-          _candidateCommentRects[i].right,
+-          mintop_of_rows[row_of_candidate[i]] + height_of_current_raw);
++          base_left, mintop_of_rows[r], col_right_of[i],
++          mintop_of_rows[r] + height_of_current_raw);
+       if (_style.align_type != UIStyle::ALIGN_TOP) {
+         int ol = 0, ot = 0, oc = 0;
+         if (_style.align_type == UIStyle::ALIGN_CENTER) {
+-          ol = (height_of_current_raw - _candidateLabelRects[i].Height()) / 2;
+-          ot = (height_of_current_raw - _candidateTextRects[i].Height()) / 2;
+-          oc = (height_of_current_raw - _candidateCommentRects[i].Height()) / 2;
++          ol = (row1_h - _candidateLabelRects[i].Height()) / 2;
++          ot = (row1_h - _candidateTextRects[i].Height()) / 2;
++          oc = (row1_h - _candidateCommentRects[i].Height()) / 2;
+         } else if (_style.align_type == UIStyle::ALIGN_BOTTOM) {
+-          ol = (height_of_current_raw - _candidateLabelRects[i].Height());
+-          ot = (height_of_current_raw - _candidateTextRects[i].Height());
+-          oc = (height_of_current_raw - _candidateCommentRects[i].Height());
++          ol = (row1_h - _candidateLabelRects[i].Height());
++          ot = (row1_h - _candidateTextRects[i].Height());
++          oc = (row1_h - _candidateCommentRects[i].Height());
+         }
+         _candidateLabelRects[i].OffsetRect(0, ol);
+         _candidateTextRects[i].OffsetRect(0, ot);
+         _candidateCommentRects[i].OffsetRect(0, oc);
+       }
++      if (subMetrics[i].has_text) {
++        const int sub_top = mintop_of_rows[r] + row1_h + subLineGap;
++        _candidateSubTextRects[i].SetRect(
++            _candidateTextRects[i].left, sub_top,
++            _candidateTextRects[i].left + subMetrics[i].width,
++            sub_top + subMetrics[i].height);
++      }
+     }
+     height = mintop_of_rows[row_cnt] + height_of_rows[row_cnt] - offsetY;
+     width = MAX(width, max_width_of_rows);
+@@ -143,6 +260,20 @@ void HorizontalLayout::DoLayout() {
+     width += _style.hilite_spacing + _style.border;
+   }
+ 
++  if (showBadge) {
++    const bool has_page_btns =
++        (_pageEnabled && candidates_count && !_style.inline_preedit);
++    const bool has_icon = ShouldDisplayStatusIcon();
++    int min_row0_before_margin = row0RightContent + badgeGap + badgeSize.cx;
++    if (has_page_btns) {
++      min_row0_before_margin += pgw + badgeGap;
++    }
++    if (has_icon) {
++      min_row0_before_margin += STATUS_ICON_SIZE + badgeGap;
++    }
++    width = MAX(width, min_row0_before_margin);
++  }
++
+   width += real_margin_x;
+   height += real_margin_y;
+ 
+@@ -182,6 +313,16 @@ void HorizontalLayout::DoLayout() {
+     }
+   }
+ 
++  if (showBadge) {
++    const bool has_page_btns =
++        (_pageEnabled && candidates_count && !_style.inline_preedit);
++    const bool has_icon = ShouldDisplayStatusIcon();
++    _bilingualBadgeRect = bime::ComputeBadgeRect(
++        _contentSize.cx - offsetX, real_margin_x, row0Top, row0Bottom,
++        _prePageRect.left, _statusIconRect.left, has_page_btns, has_icon,
++        badgeSize, badgeGap);
++  }
++
+   // prepare temp rect _bgRect for roundinfo calculation
+   CopyRect(_bgRect, _contentRect);
+   _bgRect.DeflateRect(offsetX + 1, offsetY + 1);
+diff --git a/WeaselUI/HorizontalLayout.h b/WeaselUI/HorizontalLayout.h
+index 9591bd8..53d987b 100644
+--- a/WeaselUI/HorizontalLayout.h
++++ b/WeaselUI/HorizontalLayout.h
+@@ -8,8 +8,9 @@ class HorizontalLayout : public StandardLayout {
+   HorizontalLayout(const UIStyle& style,
+                    const Context& context,
+                    const Status& status,
+-                   an<D2D>& pD2D)
+-      : StandardLayout(style, context, status, pD2D) {}
++                   an<D2D>& pD2D,
++                   const BilingualOverlayState& bilingual = BilingualOverlayState{})
++      : StandardLayout(style, context, status, pD2D, bilingual) {}
+   virtual void DoLayout();
+ };
+ };  // namespace weasel
+diff --git a/WeaselUI/Layout.h b/WeaselUI/Layout.h
+index 4a58aed..468de98 100644
+--- a/WeaselUI/Layout.h
++++ b/WeaselUI/Layout.h
+@@ -33,6 +33,10 @@ class Layout {
+   virtual CRect& GetCandidateTextRect(int id) = 0;
+   virtual CRect& GetCandidateCommentRect(int id) = 0;
+   virtual CRect& GetCandidateRect(int id) = 0;
++  virtual CRect& GetCandidateSubTextRect(int id) = 0;
++  virtual int GetCandidateSubTextMaxWidth(int id) const = 0;
++  virtual CRect& GetBilingualBadgeRect() = 0;
++  virtual bool HasBilingualSubTexts() const = 0;
+   virtual CRect& GetStatusIconRect() = 0;
+   virtual CRect& GetContentRect() = 0;
+   virtual CRect& GetPrepageRect() = 0;
+diff --git a/WeaselUI/StandardLayout.h b/WeaselUI/StandardLayout.h
+index 0a161c3..a1fcba7 100644
+--- a/WeaselUI/StandardLayout.h
++++ b/WeaselUI/StandardLayout.h
+@@ -8,10 +8,16 @@ class StandardLayout : public Layout {
+   StandardLayout(const UIStyle& style,
+                  const Context& context,
+                  const Status& status,
+-                 an<D2D>& pD2D)
+-      : Layout(style, context, status, pD2D) {
++                 an<D2D>& pD2D,
++                 const BilingualOverlayState& bilingual = BilingualOverlayState{})
++      : Layout(style, context, status, pD2D), _bilingual(bilingual) {
+     _pageEnabled = (_style.prevpage_color & 0xff000000) &&
+                    (_style.nextpage_color & 0xff000000);
++    _bilingualBadgeRect.SetRectEmpty();
++    for (int i = 0; i < MAX_CANDIDATES_COUNT; ++i) {
++      _candidateSubTextRects[i].SetRectEmpty();
++      _candidateSubTextMaxWidths[i] = 0;
++    }
+     RecalculateSizes();
+   }
+   virtual void DoLayout() = 0;
+@@ -30,6 +36,19 @@ class StandardLayout : public Layout {
+     return _candidateCommentRects[id];
+   };
+   virtual CRect& GetCandidateRect(int id) { return _candidateRects[id]; }
++  virtual CRect& GetCandidateSubTextRect(int id) {
++    return _candidateSubTextRects[id];
++  }
++  virtual int GetCandidateSubTextMaxWidth(int id) const {
++    return (id >= 0 && id < MAX_CANDIDATES_COUNT)
++               ? _candidateSubTextMaxWidths[id]
++               : 0;
++  }
++  virtual CRect& GetBilingualBadgeRect() { return _bilingualBadgeRect; }
++  virtual bool HasBilingualSubTexts() const { return _hasBilingualSubTexts; }
++  void SetBilingualState(const BilingualOverlayState& state) {
++    _bilingual = state;
++  }
+   virtual CRect& GetStatusIconRect() { return _statusIconRect; };
+   virtual CRect& GetContentRect() { return _contentRect; };
+   virtual CRect& GetPrepageRect() { return _prePageRect; };
+@@ -82,6 +101,11 @@ class StandardLayout : public Layout {
+   CRect _candidateLabelRects[MAX_CANDIDATES_COUNT];
+   CRect _candidateTextRects[MAX_CANDIDATES_COUNT];
+   CRect _candidateCommentRects[MAX_CANDIDATES_COUNT];
++  CRect _candidateSubTextRects[MAX_CANDIDATES_COUNT];
++  int _candidateSubTextMaxWidths[MAX_CANDIDATES_COUNT]{};
++  CRect _bilingualBadgeRect;
++  bool _hasBilingualSubTexts = false;
++  BilingualOverlayState _bilingual;
+   CRect _statusIconRect;
+   CRect _bgRect;
+   CRect _contentRect;
+diff --git a/WeaselUI/WeaselPanel.cpp b/WeaselUI/WeaselPanel.cpp
+index 53f0301..447bd63 100644
+--- a/WeaselUI/WeaselPanel.cpp
++++ b/WeaselUI/WeaselPanel.cpp
+@@ -3,6 +3,7 @@
+ #include "HorizontalLayout.h"
+ #include "VHorizontalLayout.h"
+ #include "VerticalLayout.h"
++#include "../../../bilingual_bridge/bilingual_layout.hpp"
+ #include <filesystem>
+ #include <memory>
+ #include <resource.h>
+@@ -82,6 +83,7 @@ WeaselPanel::WeaselPanel(UI& ui)
+       m_layout(nullptr),
+       m_pD2D(nullptr),
+       m_status(ui.status()),
++      m_bilingualState(ui.bilingualState()),
+       m_in_server(ui.InServer()),
+       m_style(ui.style()),
+       m_uiCallback(ui.uiCallback()),
+@@ -286,13 +288,14 @@ void WeaselPanel::_CreateLayout() {
+           std::make_unique<VerticalLayout>(m_style, m_ctx, m_status, m_pD2D);
+     } else if (m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL ||
+                m_style.layout_type == UIStyle::LAYOUT_HORIZONTAL_FULLSCREEN) {
+-      layout =
+-          std::make_unique<HorizontalLayout>(m_style, m_ctx, m_status, m_pD2D);
++      layout = std::make_unique<HorizontalLayout>(m_style, m_ctx, m_status,
++                                                  m_pD2D, m_bilingualState);
+     }
+   }
+   if (IS_FULLSCREENLAYOUT(m_style)) {
+     layout = std::make_unique<FullScreenLayout>(
+-        m_style, m_ctx, m_status, m_inputPos, std::move(layout), m_pD2D);
++        m_style, m_ctx, m_status, m_inputPos, std::move(layout), m_pD2D,
++        m_bilingualState);
+   }
+   m_layout = std::move(layout);
+   ++m_layoutGeneration;
+@@ -499,6 +502,21 @@ void WeaselPanel::DoPaint() {
+     if (m_candidateCount) {
+       _DrawCandidates();
+     }
++    if (!m_bilingualState.lang_badge.empty()) {
++      CRect badgeRect = m_layout->GetBilingualBadgeRect();
++      if (!badgeRect.IsRectNull() && _EnsureBilingualFormats() &&
++          m_pD2D->m_pBrush) {
++        if (m_istorepos) {
++          badgeRect.OffsetRect(0, m_offsety_preedit);
++        }
++        const uint32_t badgeColor = bime::ResolveBadgeWeaselColor(
++            m_bilingualState.sub_text_color_rgb, m_style.back_color);
++        bime::DrawLanguageBadge(m_pD2D->dc.Get(), m_pD2D->m_pWriteFactory.Get(),
++                                m_bimeSubFormat.Get(),
++                                m_bilingualState.lang_badge, badgeRect,
++                                badgeColor, m_pD2D->m_pBrush.Get());
++      }
++    }
+     if (m_layout->ShouldDisplayStatusIcon()) {
+       ComPtr<ID2D1Bitmap1> pBitmap;
+ #define LOADICON(x, icon, id) LoadIconIfNeed(m_##x, m_style.##x, icon, id)
+@@ -738,6 +756,50 @@ bool WeaselPanel::_DrawCandidates() {
+              m_layout->GetCandidateCommentRect(i));
+     drawn = true;
+   }
++  if (m_layout->HasBilingualSubTexts() &&
++      !m_bilingualState.sub_texts.empty() && _EnsureBilingualFormats() &&
++      m_pD2D->m_pBrush) {
++    bime::BilingualUIState bimeState;
++    bimeState.sub_texts = m_bilingualState.sub_texts;
++    bimeState.lang_badge = m_bilingualState.lang_badge;
++    bimeState.config.max_sub_width_px = m_bilingualState.max_sub_width_px;
++    bimeState.config.long_sentence_chars = m_bilingualState.long_sentence_chars;
++    bimeState.config.long_sentence_sub_width_px =
++        m_bilingualState.long_sentence_sub_width_px;
++    bimeState.config.sub_font_scale = m_bilingualState.sub_font_scale;
++    bimeState.config.sub_text_color_rgb = m_bilingualState.sub_text_color_rgb;
++    bimeState.config.sub_text_highlight_color_rgb =
++        m_bilingualState.sub_text_highlight_color_rgb;
++
++    std::vector<std::wstring> candStrings;
++    std::vector<RECT> subRects;
++    std::vector<int> subMaxWidths;
++    candStrings.reserve(m_candidateCount);
++    subRects.reserve(m_candidateCount);
++    subMaxWidths.reserve(m_candidateCount);
++    for (int i = 0; i < m_candidateCount; ++i) {
++      candStrings.push_back(candidates[i].str);
++      CRect subRc = m_layout->GetCandidateSubTextRect(i);
++      if (m_istorepos) {
++        subRc.OffsetRect(0, m_offsetys[i]);
++      }
++      subRects.push_back(subRc);
++      subMaxWidths.push_back(m_layout->GetCandidateSubTextMaxWidth(i));
++    }
++    const uint32_t normalBack =
++        COLORNOTTRANSPARENT(m_style.candidate_back_color)
++            ? m_style.candidate_back_color
++            : m_style.back_color;
++    const uint32_t hilitedBack =
++        COLORNOTTRANSPARENT(m_style.hilited_candidate_back_color)
++            ? m_style.hilited_candidate_back_color
++            : normalBack;
++    bime::DrawSubTexts(m_pD2D->dc.Get(), m_pD2D->m_pWriteFactory.Get(),
++                       m_bimeSubFormat.Get(), m_bimeEllipsisSign.Get(),
++                       bimeState, candStrings, subRects, subMaxWidths,
++                       highlighted, normalBack, hilitedBack,
++                       m_pD2D->m_pBrush.Get());
++  }
+   // draw highlight mark
+   if (COLORNOTTRANSPARENT(m_style.hilited_mark_color) && highlighted >= 0) {
+     CRect rc = _GetInflatedCandRect(highlighted);
+@@ -789,6 +851,38 @@ bool WeaselPanel::_DrawCandidates() {
+   return drawn;
+ }
+ 
++bool WeaselPanel::_EnsureBilingualFormats() {
++  if (!m_pD2D || !m_pD2D->m_pWriteFactory) {
++    return false;
++  }
++  const bool needRebuild =
++      !m_bimeSubFormat ||
++      m_bimeWriteFactory != m_pD2D->m_pWriteFactory.Get() ||
++      m_bimeFontFace != m_style.font_face ||
++      m_bimeFontPoint != m_style.font_point ||
++      m_bimeSubScale != m_bilingualState.sub_font_scale ||
++      m_bimeDpiFontPoint != m_pD2D->m_dpiScaleFontPoint;
++  if (!needRebuild) {
++    return true;
++  }
++  m_bimeSubFormat.Reset();
++  m_bimeEllipsisSign.Reset();
++  HRESULT hr = bime::CreateSubTextFormat(
++      m_pD2D->m_pWriteFactory.Get(), m_style.font_face, m_style.font_point,
++      m_pD2D->m_dpiScaleFontPoint, m_bilingualState.sub_font_scale,
++      m_bimeSubFormat.GetAddressOf(), m_bimeEllipsisSign.GetAddressOf());
++  if (FAILED(hr) || !m_bimeSubFormat) {
++    m_bimeWriteFactory = nullptr;
++    return false;
++  }
++  m_bimeWriteFactory = m_pD2D->m_pWriteFactory.Get();
++  m_bimeFontFace = m_style.font_face;
++  m_bimeFontPoint = m_style.font_point;
++  m_bimeSubScale = m_bilingualState.sub_font_scale;
++  m_bimeDpiFontPoint = m_pD2D->m_dpiScaleFontPoint;
++  return true;
++}
++
+ void WeaselPanel::_TextOut(CRect& rc,
+                            const wstring& text,
+                            size_t cch,
+diff --git a/WeaselUI/WeaselPanel.h b/WeaselUI/WeaselPanel.h
+index a3ca259..ffb037f 100644
+--- a/WeaselUI/WeaselPanel.h
++++ b/WeaselUI/WeaselPanel.h
+@@ -4,6 +4,10 @@
+ #include "d2d.h"
+ #include <WeaselUtility.h>
+ 
++struct IDWriteTextFormat1;
++struct IDWriteInlineObject;
++struct IDWriteFactory2;
++
+ namespace weasel {
+ 
+ class WeaselPanel {
+@@ -57,6 +61,7 @@ class WeaselPanel {
+                       uint32_t shadow_color,
+                       uint32_t border_color,
+                       const IsToRoundStruct& roundInfo);
++  bool _EnsureBilingualFormats();
+   CRect _GetInflatedCandRect(int i);
+   void _CaptureRect(CRect& rect);
+   void _UpdateHideCandidates();
+@@ -85,6 +90,7 @@ class WeaselPanel {
+ 
+   Context& m_ctx;
+   Status& m_status;
++  const BilingualOverlayState& m_bilingualState;
+   const bool& m_in_server;
+   UIStyle& m_style;
+   UIStyle& m_ostyle;
+@@ -106,6 +112,13 @@ class WeaselPanel {
+   // ------------------------------------------------------------
+   an<D2D> m_pD2D;
+   the<Layout> m_layout;
++  ComPtr<IDWriteTextFormat1> m_bimeSubFormat;
++  ComPtr<IDWriteInlineObject> m_bimeEllipsisSign;
++  IDWriteFactory2* m_bimeWriteFactory = nullptr;
++  std::wstring m_bimeFontFace;
++  int m_bimeFontPoint = 0;
++  float m_bimeSubScale = 0.0f;
++  float m_bimeDpiFontPoint = 0.0f;
+   HICON m_iconAlpha;
+   HICON m_iconEnabled;
+   HICON m_iconFull;
+diff --git a/WeaselUI/WeaselUI.cpp b/WeaselUI/WeaselUI.cpp
+index f4e0995..7fb80cb 100644
+--- a/WeaselUI/WeaselUI.cpp
++++ b/WeaselUI/WeaselUI.cpp
+@@ -52,9 +52,16 @@ void UI::UpdateInputPosition(RECT const& rc) {
+     pimpl_->panel.MoveTo(rc);
+   }
+ }
++void UI::SetBilingualUIState(const BilingualOverlayState& state) {
++  if (bilingual_state_ != state) {
++    bilingual_state_ = state;
++    bilingual_dirty_ = true;
++  }
++}
+ void UI::Update(const Context& ctx, const Status& status) {
+-  if (ctx_ == ctx && status_ == status)
++  if (ctx_ == ctx && status_ == status && !bilingual_dirty_)
+     return;
++  bilingual_dirty_ = false;
+   ctx_ = ctx;
+   status_ = status;
+   if (style_.candidate_abbreviate_length > 0) {
+diff --git a/WeaselUI/WeaselUI.vcxproj b/WeaselUI/WeaselUI.vcxproj
+index ba2819c..2dd20f6 100644
+--- a/WeaselUI/WeaselUI.vcxproj
++++ b/WeaselUI/WeaselUI.vcxproj
+@@ -286,6 +286,7 @@
+     </ClCompile>
+   </ItemDefinitionGroup>
+   <ItemGroup>
++    <ClCompile Include="..\..\..\bilingual_bridge\bilingual_layout.cpp" />
+     <ClCompile Include="d2d.cpp" />
+     <ClCompile Include="FullScreenLayout.cpp" />
+     <ClCompile Include="HorizontalLayout.cpp" />
+diff --git a/include/RimeWithWeasel.h b/include/RimeWithWeasel.h
+index ebdf232..c484908 100644
+--- a/include/RimeWithWeasel.h
++++ b/include/RimeWithWeasel.h
+@@ -2,11 +2,16 @@
+ #include <WeaselIPC.h>
+ #include <WeaselUI.h>
+ #include <map>
++#include <memory>
+ #include <string>
+ #include <mutex>
+ 
+ #include <rime_api.h>
+ 
++namespace bime {
++class BilingualBridge;
++}
++
+ struct CaseInsensitiveCompare {
+   bool operator()(const std::string& str1, const std::string& str2) const {
+     std::string str1Lower, str2Lower;
+@@ -68,13 +73,22 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
+                          const std::string& opt,
+                          bool val);
+   virtual void UpdateColorTheme(BOOL darkMode);
++  virtual bool CommitTranslation(DWORD candidate_index,
++                                 WeaselSessionId ipc_id,
++                                 EatLine eat);
++  virtual void CycleTargetLang(WeaselSessionId ipc_id);
++  virtual void SetPasswordMode(bool is_password, WeaselSessionId ipc_id);
++  virtual void OnTranslationReady(UINT64 seq_id);
++  virtual void OnIdleTick();
+ 
++  void InitializeBilingual(HWND server_hwnd, UINT wm_translation_ready);
+   void OnUpdateUI(std::function<void()> const& cb);
+ 
+  private:
+   void _Setup();
+   bool _IsDeployerRunning();
+   void _UpdateUI(WeaselSessionId ipc_id);
++  void _SyncBilingualUIState();
+   void _LoadSchemaSpecificSettings(WeaselSessionId ipc_id,
+                                    const std::string& schema_id);
+   void _LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
+@@ -126,4 +140,5 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
+   bool m_global_ascii_mode;
+   int m_show_notifications_time;
+   DWORD m_pid;
++  std::unique_ptr<bime::BilingualBridge> m_bilingual;
+ };
+diff --git a/include/WeaselIPC.h b/include/WeaselIPC.h
+index 27bfd63..fbbd4d1 100644
+--- a/include/WeaselIPC.h
++++ b/include/WeaselIPC.h
+@@ -32,12 +32,16 @@ enum WEASEL_IPC_COMMAND {
+   WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+   WEASEL_IPC_CHANGE_PAGE,
++  WEASEL_IPC_COMMIT_TRANSLATION,
++  WEASEL_IPC_CYCLE_TARGET_LANG,
++  WEASEL_IPC_SET_PASSWORD_MODE,
+   WEASEL_IPC_LAST_COMMAND
+ };
+ 
+ // Posted by WeaselTrayIcon to the server window so that Shell_NotifyIcon runs
+ // on the server message thread instead of a pipe worker thread.
+ #define WM_WEASEL_SERVICE_NOTIFY (WEASEL_IPC_LAST_COMMAND + 200)
++#define WM_WEASEL_TRANSLATION_READY (WEASEL_IPC_LAST_COMMAND + 201)
+ 
+ namespace weasel {
+ struct PipeMessage {
+@@ -85,6 +89,15 @@ struct RequestHandler {
+   virtual void EndMaintenance() {}
+   virtual void SetOption(DWORD session_id, const std::string& opt, bool val) {}
+   virtual void UpdateColorTheme(BOOL darkMode) {}
++  virtual bool CommitTranslation(DWORD candidate_index,
++                                 DWORD session_id,
++                                 EatLine eat) {
++    return false;
++  }
++  virtual void CycleTargetLang(DWORD session_id) {}
++  virtual void SetPasswordMode(bool is_password, DWORD session_id) {}
++  virtual void OnTranslationReady(UINT64 seq_id) {}
++  virtual void OnIdleTick() {}
+ };
+ 
+ // 處理server端回應之物件
+@@ -136,6 +149,12 @@ class Client {
+   bool HighlightCandidateOnCurrentPage(size_t index);
+   // 翻页，backward = true 向前翻，false向后翻
+   bool ChangePage(bool backward);
++  // 提交指定候选词的伴随翻译 (0xFFFFFFFF 表示当前高亮项)
++  bool CommitTranslation(DWORD candidate_index);
++  // 循环切换目标翻译语种
++  void CycleTargetLang();
++  // 同步当前上下文密码框静默状态
++  void SetPasswordMode(bool is_password);
+   // 更新输入位置
+   void UpdateInputPosition(RECT const& rc);
+   // 输入窗口获得焦点
+diff --git a/include/WeaselUI.h b/include/WeaselUI.h
+index 215b054..af97a4e 100755
+--- a/include/WeaselUI.h
++++ b/include/WeaselUI.h
+@@ -1,8 +1,10 @@
+ #pragma once
+ #include <WeaselIPCData.h>
++#include <cstdint>
+ #include <functional>
+ #include <memory>
+ #include <string>
++#include <vector>
+ #include <windows.h>
+ #include <wrl.h>
+ 
+@@ -21,6 +23,30 @@ enum ClientCapabilities {
+   INLINE_PREEDIT_CAPABLE = 1,
+ };
+ 
++struct BilingualOverlayState {
++  std::vector<std::wstring> sub_texts;
++  std::wstring lang_badge;
++  uint32_t max_sub_width_px = 160;
++  uint32_t long_sentence_chars = 6;
++  uint32_t long_sentence_sub_width_px = 320;
++  float sub_font_scale = 0.75f;
++  uint32_t sub_text_color_rgb = 0x6B7280;
++  uint32_t sub_text_highlight_color_rgb = 0x374151;
++
++  bool operator==(const BilingualOverlayState& o) const {
++    return sub_texts == o.sub_texts && lang_badge == o.lang_badge &&
++           max_sub_width_px == o.max_sub_width_px &&
++           long_sentence_chars == o.long_sentence_chars &&
++           long_sentence_sub_width_px == o.long_sentence_sub_width_px &&
++           sub_font_scale == o.sub_font_scale &&
++           sub_text_color_rgb == o.sub_text_color_rgb &&
++           sub_text_highlight_color_rgb == o.sub_text_highlight_color_rgb;
++  }
++  bool operator!=(const BilingualOverlayState& o) const {
++    return !(*this == o);
++  }
++};
++
+ class UIImpl;
+ class UI {
+  public:
+@@ -44,6 +70,10 @@ class UI {
+   void UpdateInputPosition(RECT const& rc);
+   // 更新界面显示内容
+   void Update(Context const& ctx, Status const& status);
++  void SetBilingualUIState(const BilingualOverlayState& state);
++  const BilingualOverlayState& bilingualState() const {
++    return bilingual_state_;
++  }
+   Context& ctx() { return ctx_; }
+   Status& status() { return status_; }
+   UIStyle& style() { return style_; }
+@@ -63,6 +93,8 @@ class UI {
+   UIStyle style_;
+   UIStyle ostyle_;
+   bool in_server_;
++  bool bilingual_dirty_ = false;
++  BilingualOverlayState bilingual_state_;
+   UICallbackFunc _uiCallback;
+ };
+ }  // namespace weasel

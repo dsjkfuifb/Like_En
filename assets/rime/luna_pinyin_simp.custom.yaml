@@ -1,0 +1,75 @@
+# Bilingual-IME luna_pinyin_simp override
+# 1. Forces Simplified Chinese (zh_hans, option index 1 of switches/@2) by default.
+# 2. Direct-commit Simplified Chinese punctuation in half_shape/full_shape (no candidate popup for '、' etc.);
+#    ASCII mode automatically emits half-width ASCII punctuation.
+patch:
+  "switches/@2/reset": 1
+  "recognizer/patterns/punct": ~
+  "punctuator/import_preset": ~
+  "punctuator/half_shape":
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    "\\": { commit: "、" }
+    "/": { commit: "/" }
+    "<": { commit: "《" }
+    ">": { commit: "》" }
+    "?": { commit: "？" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "'": { pair: [ "‘", "’" ] }
+    "\"": { pair: [ "“", "”" ] }
+    "|": { commit: "|" }
+    "`": { commit: "`" }
+    "~": { commit: "～" }
+    "!": { commit: "！" }
+    "@": { commit: "@" }
+    "#": { commit: "#" }
+    "%": { commit: "%" }
+    "$": { commit: "￥" }
+    "^": { commit: "……" }
+    "&": { commit: "&" }
+    "*": { commit: "*" }
+    "(": { commit: "（" }
+    ")": { commit: "）" }
+    "-": { commit: "-" }
+    "_": { commit: "——" }
+    "+": { commit: "+" }
+    "=": { commit: "=" }
+    "[": { commit: "【" }
+    "]": { commit: "】" }
+    "{": { commit: "{" }
+    "}": { commit: "}" }
+  "punctuator/full_shape":
+    " ": { commit: "　" }
+    ",": { commit: "，" }
+    ".": { commit: "。" }
+    "\\": { commit: "、" }
+    "/": { commit: "／" }
+    "<": { commit: "《" }
+    ">": { commit: "》" }
+    "?": { commit: "？" }
+    ";": { commit: "；" }
+    ":": { commit: "：" }
+    "'": { pair: [ "‘", "’" ] }
+    "\"": { pair: [ "“", "”" ] }
+    "|": { commit: "｜" }
+    "`": { commit: "｀" }
+    "~": { commit: "～" }
+    "!": { commit: "！" }
+    "@": { commit: "＠" }
+    "#": { commit: "＃" }
+    "%": { commit: "％" }
+    "$": { commit: "￥" }
+    "^": { commit: "……" }
+    "&": { commit: "＆" }
+    "*": { commit: "＊" }
+    "(": { commit: "（" }
+    ")": { commit: "）" }
+    "-": { commit: "－" }
+    "_": { commit: "——" }
+    "+": { commit: "＋" }
+    "=": { commit: "＝" }
+    "[": { commit: "【" }
+    "]": { commit: "】" }
+    "{": { commit: "｛" }
+    "}": { commit: "｝" }

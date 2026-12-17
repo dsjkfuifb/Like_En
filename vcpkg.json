@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "bilingual-ime-core",
+  "version-string": "0.1.0",
+  "description": "Cross-platform C++17 translation core for Bilingual-IME (C-ABI /MD). Note: ctranslate2 is not in vcpkg and is integrated via core/CMakeLists.txt.",
+  "dependencies": [
+    "sentencepiece",
+    "nlohmann-json",
+    "spdlog",
+    "gtest"
+  ]
+}
