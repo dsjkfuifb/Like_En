@@ -42,11 +42,14 @@ bool DictStore::open(const std::string& db_path_utf8, std::string* err_msg) {
         return false;
     }
 
-    // Best-effort 64 MB mmap for read-only WITHOUT ROWID B-Tree lookup speed.
+    // Best-effort read-only mmap + 4 MB page cache for sub-millisecond WITHOUT ROWID lookups.
     char* pragma_err = nullptr;
     const int pragma_rc = sqlite3_exec(
         new_db,
-        "PRAGMA mmap_size = 67108864;",
+        "PRAGMA mmap_size = 67108864;"
+        "PRAGMA cache_size = -4096;"
+        "PRAGMA temp_store = MEMORY;"
+        "PRAGMA query_only = ON;",
         nullptr,
         nullptr,
         &pragma_err);
@@ -56,7 +59,8 @@ bool DictStore::open(const std::string& db_path_utf8, std::string* err_msg) {
 
     sqlite3_stmt* stmt = nullptr;
     const char* sql = "SELECT commit_text FROM entries WHERE word_zh = ?1 LIMIT 1;";
-    const int prep_rc = sqlite3_prepare_v2(new_db, sql, -1, &stmt, nullptr);
+    const int prep_rc = sqlite3_prepare_v3(
+        new_db, sql, -1, SQLITE_PREPARE_PERSISTENT, &stmt, nullptr);
     if (prep_rc != SQLITE_OK) {
         if (err_msg) {
             *err_msg = sqlite3_errmsg(new_db);
@@ -91,9 +95,6 @@ std::optional<std::string> DictStore::lookup_locked(const char* word_zh_utf8) co
     if (!db_ || !lookup_stmt_ || !word_zh_utf8 || word_zh_utf8[0] == '\0') {
         return std::nullopt;
     }
-
-    sqlite3_reset(lookup_stmt_);
-    sqlite3_clear_bindings(lookup_stmt_);
 
     const int len = static_cast<int>(std::strlen(word_zh_utf8));
     if (sqlite3_bind_text(lookup_stmt_, 1, word_zh_utf8, len, SQLITE_STATIC) != SQLITE_OK) {

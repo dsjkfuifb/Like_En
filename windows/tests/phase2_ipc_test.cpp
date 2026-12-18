@@ -3,6 +3,7 @@
 
 #include <WeaselIPC.h>
 #include <WeaselIPCData.h>
+#include <KeyEvent.h>
 #include <ResponseParser.h>
 #include <WeaselUtility.h>
 #include "../third_party/weasel/WeaselServer/resource.h"
@@ -42,6 +43,62 @@ bool IsAsciiPrintable(const std::string& s) {
       return false;
   }
   return true;
+}
+
+std::vector<uint32_t> DecodeUtf8Codepoints(const std::string& s) {
+  std::vector<uint32_t> out;
+  size_t i = 0;
+  while (i < s.size()) {
+    unsigned char c = static_cast<unsigned char>(s[i]);
+    uint32_t cp = 0;
+    if (c < 0x80) {
+      cp = c;
+      i += 1;
+    } else if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+      cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0 && i + 2 < s.size()) {
+      cp = ((c & 0x0F) << 12) |
+           ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0 && i + 3 < s.size()) {
+      cp = ((c & 0x07) << 18) |
+           ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 12) |
+           ((static_cast<unsigned char>(s[i + 2]) & 0x3F) << 6) |
+           (static_cast<unsigned char>(s[i + 3]) & 0x3F);
+      i += 4;
+    } else {
+      cp = c;
+      i += 1;
+    }
+    out.push_back(cp);
+  }
+  return out;
+}
+
+size_t Utf8EditDistance(const std::string& a_utf8, const std::string& b_utf8) {
+  const auto a = DecodeUtf8Codepoints(a_utf8);
+  const auto b = DecodeUtf8Codepoints(b_utf8);
+  const size_t n = a.size();
+  const size_t m = b.size();
+  std::vector<size_t> dp(m + 1);
+  for (size_t j = 0; j <= m; ++j)
+    dp[j] = j;
+  for (size_t i = 1; i <= n; ++i) {
+    size_t prev = dp[0];
+    dp[0] = i;
+    for (size_t j = 1; j <= m; ++j) {
+      size_t tmp = dp[j];
+      if (a[i - 1] == b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + (std::min)({prev, dp[j], dp[j - 1]});
+      }
+      prev = tmp;
+    }
+  }
+  return dp[m];
 }
 
 bool ReadRawResponse(weasel::Client& client, std::wstring& out_raw) {
@@ -343,19 +400,13 @@ int main() {
   fs::create_directories(env.smoke_user, ec);
   fs::remove(env.bime_log, ec);
 
-  // Copy Simplified Chinese Rime custom configs from assets/rime/
-  fs::copy_file(env.repo_root / L"assets\\rime\\default.custom.yaml",
-                env.smoke_user / L"default.custom.yaml",
-                fs::copy_options::overwrite_existing, ec);
-  fs::copy_file(env.repo_root / L"assets\\rime\\luna_pinyin.custom.yaml",
-                env.smoke_user / L"luna_pinyin.custom.yaml",
-                fs::copy_options::overwrite_existing, ec);
-  fs::copy_file(env.repo_root / L"assets\\rime\\luna_pinyin_simp.custom.yaml",
-                env.smoke_user / L"luna_pinyin_simp.custom.yaml",
-                fs::copy_options::overwrite_existing, ec);
-  fs::copy_file(env.repo_root / L"assets\\rime\\weasel.custom.yaml",
-                env.smoke_user / L"weasel.custom.yaml",
-                fs::copy_options::overwrite_existing, ec);
+  // Copy Simplified Chinese Rime custom configs, modern lexicon (cn_dicts) & Qwen Octagram .gram from assets/rime/
+  fs::copy(env.repo_root / L"assets\\rime", env.smoke_user,
+           fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+  if (ec) {
+    std::printf("FAIL: recursive copy of assets\\rime failed (ec=%d)\n", ec.value());
+    return 1;
+  }
 
   env.reg.BackupAndApply(env.smoke_user);
 
@@ -534,7 +585,8 @@ int main() {
   std::printf("Case 4 (OOV '%s' immediate Shift+Space): commit='%s' elapsed=%.2f ms\n",
               top_cand4.c_str(), commit4.c_str(), elapsed_ms);
   if (!ok4 || commit4.empty() || elapsed_ms > 400.0 ||
-      !ContainsAsciiInsensitive(commit4, "hotpot")) {
+      (!ContainsAsciiInsensitive(commit4, "hotpot") &&
+       !ContainsAsciiInsensitive(commit4, "hot pot"))) {
     std::printf("FAIL Case 4: sync fast-path invalid or >400ms\n");
     return 1;
   }
@@ -739,7 +791,8 @@ int main() {
                 wtou8(hotpot_ctx.bime.lang_badge).c_str(),
                 hotpot_ctx.bime.pending ? 1 : 0, hotpot_sub0.c_str());
     if (hotpot_ctx.bime.lang_badge != L"[EN]" ||
-        !ContainsAsciiInsensitive(hotpot_sub0, "hotpot")) {
+        (!ContainsAsciiInsensitive(hotpot_sub0, "hotpot") &&
+         !ContainsAsciiInsensitive(hotpot_sub0, "hot pot"))) {
       DestroyWindow(notify_hwnd);
       std::printf("FAIL Case 7: SyncBilingual(hotpot) did not return hotpot translation\n");
       return 1;
@@ -864,12 +917,411 @@ int main() {
     client.TrayCommand(ID_WEASELTRAY_DISABLE_ASCII);
   }
 
+  // Case 9: Pinyin typo / adjacent-letter transposition tolerance + live [EN] translation
+  {
+    struct TypoExpectation {
+      const char* keys;
+      const char* expected_zh;
+      const char* expected_en_sub1;
+      const char* expected_en_sub2;
+      size_t max_rank;  // 0-based inclusive max index
+    };
+    const TypoExpectation typo_cases[] = {
+        {"kaisih", "\xE5\xBC\x80\xE5\xA7\x8B", "begin", "start", 2},          // 开始
+        {"zhognwen", "\xE4\xB8\xAD\xE6\x96\x87", "chinese", nullptr, 2},      // 中文
+        {"nihoa", "\xE4\xBD\xA0\xE5\xA5\xBD", "hello", "hi", 2},              // 你好
+        {"xihuna", "\xE5\x96\x9C\xE6\xAC\xA2", "like", "fond", 2},            // 喜欢
+        {"shijei", "\xE4\xB8\x96\xE7\x95\x8C", "world", nullptr, 2},          // 世界
+        {"sihjie", "\xE4\xB8\x96\xE7\x95\x8C", "world", nullptr, 2},          // 世界
+    };
+    for (const auto& tc : typo_cases) {
+      if (!TypeKeys(client, tc.keys)) {
+        std::printf("FAIL Case 9: TypeKeys '%s' failed\n", tc.keys);
+        return 1;
+      }
+      weasel::Context ctx;
+      std::string unused;
+      ParseResponse(client, unused, &ctx);
+      size_t found_idx = static_cast<size_t>(-1);
+      for (size_t i = 0; i < ctx.cinfo.candies.size(); ++i) {
+        if (wtou8(ctx.cinfo.candies[i].str) == tc.expected_zh) {
+          found_idx = i;
+          break;
+        }
+      }
+      std::string matched_sub;
+      if (found_idx != static_cast<size_t>(-1) &&
+          found_idx < ctx.bime.sub_texts.size()) {
+        matched_sub = wtou8(ctx.bime.sub_texts[found_idx]);
+      }
+      std::printf("Case 9 (Typo '%s'): badge=%s rank=%s cand='%s' sub='%s'\n",
+                  tc.keys, wtou8(ctx.bime.lang_badge).c_str(),
+                  found_idx == static_cast<size_t>(-1)
+                      ? "MISS"
+                      : std::to_string(found_idx + 1).c_str(),
+                  found_idx == static_cast<size_t>(-1)
+                      ? ""
+                      : wtou8(ctx.cinfo.candies[found_idx].str).c_str(),
+                  matched_sub.c_str());
+      const bool en_ok =
+          (tc.expected_en_sub1 &&
+           ContainsAsciiInsensitive(matched_sub, tc.expected_en_sub1)) ||
+          (tc.expected_en_sub2 &&
+           ContainsAsciiInsensitive(matched_sub, tc.expected_en_sub2));
+      if (ctx.bime.lang_badge != L"[EN]" ||
+          found_idx == static_cast<size_t>(-1) || found_idx > tc.max_rank ||
+          !en_ok) {
+        std::printf("FAIL Case 9: typo '%s' did not yield expected ZH+EN\n",
+                    tc.keys);
+        return 1;
+      }
+      // Verify Shift+Space / CommitTranslation commits the English translation for kaisih
+      if (std::string(tc.keys) == "kaisih") {
+        if (!client.CommitTranslation(static_cast<DWORD>(found_idx))) {
+          std::printf("FAIL Case 9: CommitTranslation for kaisih failed\n");
+          return 1;
+        }
+        std::string commit_k;
+        ParseResponse(client, commit_k);
+        std::printf("Case 9 (kaisih CommitTranslation): commit='%s'\n",
+                    commit_k.c_str());
+        if (!ContainsAsciiInsensitive(commit_k, "begin") &&
+            !ContainsAsciiInsensitive(commit_k, "start")) {
+          std::printf("FAIL Case 9: kaisih commit '%s' not begin/start\n",
+                      commit_k.c_str());
+          return 1;
+        }
+      } else {
+        client.ClearComposition();
+      }
+    }
+  }
+
+  // Case 10: Exact-match #1 preservation + collision-safe spelling/transposition tolerance.
+  // Note: Broad dialect fuzzy pairs (z/zh, c/ch, s/sh, an/ang, en/eng, in/ing, n/l, r/l) and
+  // QWERTY neighbor corrector (enable_correction) were intentionally removed because they
+  // empirically degraded 18-sentence exact top-1 accuracy from 83.3% down to 55.6% (corrupting
+  // exact typing such as 但是->当时, 你->里, 离线->理想, 拿->啦, 公司->公是, 附近->服经).
+  // Collision-safe adjacent-letter transpositions (Case 9 + below) and v/u normalization remain active.
+  {
+    struct ExactCheck {
+      const char* keys;
+      const char* expected_top1;
+    };
+    const ExactCheck exact_cases[] = {
+        {"zhandou", "\xE6\x88\x98\xE6\x96\x97"},    // 战斗
+        {"kaishi", "\xE5\xBC\x80\xE5\xA7\x8B"},     // 开始
+        {"nihao", "\xE4\xBD\xA0\xE5\xA5\xBD"},      // 你好
+        {"zhongwen", "\xE4\xB8\xAD\xE6\x96\x87"},   // 中文
+    };
+    for (const auto& ec_item : exact_cases) {
+      if (!TypeKeys(client, ec_item.keys)) {
+        std::printf("FAIL Case 10: TypeKeys exact '%s' failed\n", ec_item.keys);
+        return 1;
+      }
+      weasel::Context ctx;
+      std::string unused;
+      ParseResponse(client, unused, &ctx);
+      const std::string top1 =
+          ctx.cinfo.candies.empty() ? "" : wtou8(ctx.cinfo.candies[0].str);
+      std::printf("Case 10 (Exact '%s'): top1='%s'\n", ec_item.keys,
+                  top1.c_str());
+      client.ClearComposition();
+      if (top1 != ec_item.expected_top1) {
+        std::printf("FAIL Case 10: exact '%s' lost #1 rank (got '%s')\n",
+                    ec_item.keys, top1.c_str());
+        return 1;
+      }
+    }
+
+    struct SpellingCheck {
+      const char* keys;
+      const char* expected_zh;
+    };
+    const SpellingCheck spelling_cases[] = {
+        {"kaisih", "\xE5\xBC\x80\xE5\xA7\x8B"},     // sh transposition -> 开始
+        {"zhognwen", "\xE4\xB8\xAD\xE6\x96\x87"},   // ong transposition -> 中文
+        {"fagnfa", "\xE6\x96\xB9\xE6\xB3\x95"},     // ang transposition -> 方法
+        {"renmni", "\xE4\xBA\xBA\xE6\xB0\x91"},     // in transposition -> 人民
+        {"ruguo", "\xE5\xA6\x82\xE6\x9E\x9C"},      // exact 如果
+        {"lveguo", "\xE7\x95\xA5\xE8\xBF\x87"},     // v/u spelling -> 略过
+        {"lueguo", "\xE7\x95\xA5\xE8\xBF\x87"},     // u/v spelling -> 略过
+    };
+    for (const auto& sc : spelling_cases) {
+      if (!TypeKeys(client, sc.keys)) {
+        std::printf("FAIL Case 10: TypeKeys spelling '%s' failed\n", sc.keys);
+        return 1;
+      }
+      weasel::Context ctx;
+      std::string unused;
+      ParseResponse(client, unused, &ctx);
+      size_t found_idx = static_cast<size_t>(-1);
+      for (size_t i = 0; i < ctx.cinfo.candies.size(); ++i) {
+        if (wtou8(ctx.cinfo.candies[i].str) == sc.expected_zh) {
+          found_idx = i;
+          break;
+        }
+      }
+      std::printf("Case 10 (Spelling '%s'): rank=%s cand='%s'\n", sc.keys,
+                  found_idx == static_cast<size_t>(-1)
+                      ? "MISS"
+                      : std::to_string(found_idx + 1).c_str(),
+                  found_idx == static_cast<size_t>(-1)
+                      ? ""
+                      : wtou8(ctx.cinfo.candies[found_idx].str).c_str());
+      client.ClearComposition();
+      if (found_idx == static_cast<size_t>(-1) || found_idx > 2) {
+        std::printf("FAIL Case 10: spelling '%s' did not find expected candidate in top 3\n",
+                    sc.keys);
+        return 1;
+      }
+    }
+  }
+
+  // Case 11: Comprehensive 18 long & complex modern Chinese sentence accuracy verification
+  {
+    struct SentenceCase {
+      const char* pinyin;
+      const char* expected_utf8;
+    };
+    const SentenceCase sentences[] = {
+        {"jintianxiawusandianwomenkaihuitaolunyixiazhegexiangmudejindu",
+         "今天下午三点我们开会讨论一下这个项目的进度"},
+        {"zhegeshurufadefanyisuduhenkuaierqiezhunquelvhengao",
+         "这个输入法的翻译速度很快而且准确率很高"},
+        {"mingtianzhongwuyiqiquchihuoguozenmeyang",
+         "明天中午一起去吃火锅怎么样"},
+        {"qingbangwojianchayixiazheduandaimayoumeiyoushenmewenti",
+         "请帮我检查一下这段代码有没有什么问题"},
+        {"suirantianqibushihenhaodanshiwomenhaishijuedingchumen",
+         "虽然天气不是很好但是我们还是决定出门"},
+        {"wogangcaikandaozhegegongnengjuedefeichangshiyong",
+         "我刚才看到这个功能觉得非常实用"},
+        {"niyijinganzhuanghaozuixinbanbendeshurufalema",
+         "你已经安装好最新版本的输入法了吗"},
+        {"ruguoyudaorenhewentiqingjishilianxiwomen",
+         "如果遇到任何问题请及时联系我们"},
+        {"xianzairengongzhinengjishufazhandefeichangxunsu",
+         "现在人工智能技术发展得非常迅速"},
+        {"woxiangbaozhengmeicigengxindounenggengjiawending",
+         "我想保证每次更新都能更加稳定"},
+        {"dajiazhoumoyoushenmeanpai",
+         "大家周末有什么安排"},
+        {"zhuyishijianbuyaochidaole",
+         "注意时间不要迟到了"},
+        {"zhegejiekoudexiangyingshijianxuyaoyouhuayixia",
+         "这个接口的响应时间需要优化一下"},
+        {"zuijindegongzuoyaliyouxiedaxiangxiuxijitian",
+         "最近的工作压力有些大想休息几天"},
+        {"fanyishurufarangdazigengjiagaoxiao",
+         "翻译输入法让打字更加高效"},
+        {"womengongsizhengzaikaifayikuanquanxindelixianshuangyushurufa",
+         "我们公司正在开发一款全新的离线双语输入法"},
+        {"mingtianzaoshangbadianguolaiwozhelinahetong",
+         "明天早上八点过来我这里拿合同"},
+        {"qingwenfujinyoumeiyouhaochidechuancaiguan",
+         "请问附近有没有好吃的川菜馆"},
+    };
+    size_t exact_matches = 0;
+    size_t total_chars = 0;
+    size_t total_edits = 0;
+    for (size_t idx = 0; idx < std::size(sentences); ++idx) {
+      const auto& sc = sentences[idx];
+      if (!TypeKeys(client, sc.pinyin)) {
+        std::printf("FAIL Case 11: TypeKeys[%zu] failed\n", idx + 1);
+        return 1;
+      }
+      weasel::Context ctx;
+      std::string unused;
+      ParseResponse(client, unused, &ctx);
+      const std::string top1 =
+          ctx.cinfo.candies.empty() ? "" : wtou8(ctx.cinfo.candies[0].str);
+      const bool exact = (top1 == sc.expected_utf8);
+      if (exact) {
+        ++exact_matches;
+      }
+      const size_t exp_len = DecodeUtf8Codepoints(sc.expected_utf8).size();
+      const size_t ed = Utf8EditDistance(sc.expected_utf8, top1);
+      total_chars += exp_len;
+      total_edits += ed;
+      const double sent_acc =
+          exp_len == 0 ? 0.0
+                       : (std::max)(0.0, 1.0 - static_cast<double>(ed) / exp_len) * 100.0;
+      std::printf("Case 11 [%02zu] %s (%.1f%%): exp='%s' got='%s'\n",
+                  idx + 1, exact ? "EXACT" : "DIFF ", sent_acc,
+                  sc.expected_utf8, top1.c_str());
+      client.ClearComposition();
+      if (sent_acc < 90.0) {
+        std::printf("FAIL Case 11: sentence [%02zu] char accuracy %.1f%% < 90.0%%\n",
+                    idx + 1, sent_acc);
+        return 1;
+      }
+    }
+    const double overall_acc =
+        total_chars == 0
+            ? 0.0
+            : (std::max)(0.0, 1.0 - static_cast<double>(total_edits) / total_chars) * 100.0;
+    std::printf("Case 11 SUMMARY: exact=%zu/%zu (%.1f%%), char_acc=%.2f%% (ed=%zu/%zu)\n",
+                exact_matches, std::size(sentences),
+                100.0 * static_cast<double>(exact_matches) / std::size(sentences),
+                overall_acc, total_edits, total_chars);
+    if (exact_matches < 14 || overall_acc < 95.0) {
+      std::printf("FAIL Case 11: expected >=14/18 exact and >=95.0%% char_acc\n");
+      return 1;
+    }
+  }
+
+  // Case 12: Shift+Space / Ctrl+Shift+L must NOT accidentally switch to English (ascii_mode),
+  // while a normal bare Shift_L tap MUST still toggle Chinese <-> English!
+  {
+    // Ensure we start in Chinese mode (ascii_mode = false)
+    client.TrayCommand(ID_WEASELTRAY_DISABLE_ASCII);
+
+    // 12a: zhandou -> Shift_L Down -> CommitTranslation -> Shift_L Up => MUST stay Chinese!
+    if (!TypeKeys(client, "zhandou")) {
+      std::printf("FAIL Case 12a: TypeKeys zhandou failed\n");
+      return 1;
+    }
+    {
+      std::string unused;
+      ParseResponse(client, unused);
+    }
+    client.ProcessKeyEvent(weasel::KeyEvent(ibus::Shift_L, 0));
+    {
+      std::string unused;
+      ParseResponse(client, unused);
+    }
+    if (!client.CommitTranslation(0xFFFFFFFFu)) {
+      std::printf("FAIL Case 12a: CommitTranslation failed\n");
+      return 1;
+    }
+    std::string commit12a;
+    weasel::Status st12a_commit;
+    ParseResponse(client, commit12a, nullptr, &st12a_commit);
+    // Simulate trailing Shift_L KeyUp arriving at server even without TSF suppression
+    client.ProcessKeyEvent(
+        weasel::KeyEvent(ibus::Shift_L, ibus::RELEASE_MASK | ibus::SHIFT_MASK));
+    weasel::Status st12a_after_up;
+    {
+      std::string unused;
+      ParseResponse(client, unused, nullptr, &st12a_after_up);
+    }
+    std::printf(
+        "Case 12a (Shift_L Down -> CommitTranslation -> Shift_L Up): commit='%s' ascii_after_commit=%d ascii_after_up=%d\n",
+        commit12a.c_str(), st12a_commit.ascii_mode ? 1 : 0,
+        st12a_after_up.ascii_mode ? 1 : 0);
+    if (commit12a != "fight" || st12a_commit.ascii_mode ||
+        st12a_after_up.ascii_mode) {
+      std::printf("FAIL Case 12a: Shift+Space accidentally switched to English mode!\n");
+      return 1;
+    }
+
+    // Verify typing 'nihao' immediately after STILL produces Chinese '你好'
+    if (!TypeKeys(client, "nihao")) {
+      std::printf("FAIL Case 12a: TypeKeys nihao failed\n");
+      return 1;
+    }
+    weasel::Context nihao_ctx;
+    weasel::Status nihao_st;
+    {
+      std::string unused;
+      ParseResponse(client, unused, &nihao_ctx, &nihao_st);
+    }
+    const std::string nihao_top1 =
+        nihao_ctx.cinfo.candies.empty() ? "" : wtou8(nihao_ctx.cinfo.candies[0].str);
+    std::printf("Case 12a post-Shift+Space 'nihao': ascii=%d composing=%d top1='%s'\n",
+                nihao_st.ascii_mode ? 1 : 0, nihao_st.composing ? 1 : 0,
+                nihao_top1.c_str());
+    if (nihao_st.ascii_mode || !nihao_st.composing ||
+        nihao_top1 != "\xE4\xBD\xA0\xE5\xA5\xBD") {
+      std::printf("FAIL Case 12a: typing 'nihao' after Shift+Space did not produce Chinese '你好'\n");
+      return 1;
+    }
+
+    // 12b: While composing 'nihao', Shift_L Down -> CycleTargetLang -> Shift_L Up
+    // MUST stay Chinese AND preserve active composition!
+    client.ProcessKeyEvent(weasel::KeyEvent(ibus::Shift_L, 0));
+    {
+      std::string unused;
+      ParseResponse(client, unused);
+    }
+    if (!client.CycleTargetLang()) {
+      std::printf("FAIL Case 12b: CycleTargetLang failed\n");
+      return 1;
+    }
+    weasel::Context cyc_ctx;
+    weasel::Status cyc_st;
+    {
+      std::string unused;
+      ParseResponse(client, unused, &cyc_ctx, &cyc_st);
+    }
+    client.ProcessKeyEvent(
+        weasel::KeyEvent(ibus::Shift_L, ibus::RELEASE_MASK | ibus::SHIFT_MASK));
+    weasel::Context cyc_after_ctx;
+    weasel::Status cyc_after_st;
+    {
+      std::string unused;
+      ParseResponse(client, unused, &cyc_after_ctx, &cyc_after_st);
+    }
+    std::printf(
+        "Case 12b (Shift_L Down -> CycleTargetLang while composing -> Shift_L Up): badge=%s composing=%d ascii=%d\n",
+        wtou8(cyc_ctx.bime.lang_badge).c_str(), cyc_after_st.composing ? 1 : 0,
+        cyc_after_st.ascii_mode ? 1 : 0);
+    if (cyc_ctx.bime.lang_badge != L"[JA]" || !cyc_after_st.composing ||
+        cyc_after_st.ascii_mode) {
+      std::printf("FAIL Case 12b: Ctrl+Shift+L broke composition or switched to English mode!\n");
+      return 1;
+    }
+    client.ClearComposition();
+    // Restore EN language (JA -> KO -> FR -> OFF -> EN)
+    for (int i = 0; i < 4; ++i) {
+      if (client.CycleTargetLang()) {
+        std::string unused;
+        ParseResponse(client, unused);
+      }
+    }
+
+    // 12c: Normal bare Shift_L Down + Shift_L Up WITHOUT hotkey MUST STILL toggle ascii_mode!
+    client.ProcessKeyEvent(weasel::KeyEvent(ibus::Shift_L, 0));
+    {
+      std::string unused;
+      ParseResponse(client, unused);
+    }
+    client.ProcessKeyEvent(
+        weasel::KeyEvent(ibus::Shift_L, ibus::RELEASE_MASK | ibus::SHIFT_MASK));
+    weasel::Status bare1_st;
+    {
+      std::string unused;
+      ParseResponse(client, unused, nullptr, &bare1_st);
+    }
+    // Tap bare Shift_L again to toggle back to Chinese
+    client.ProcessKeyEvent(weasel::KeyEvent(ibus::Shift_L, 0));
+    {
+      std::string unused;
+      ParseResponse(client, unused);
+    }
+    client.ProcessKeyEvent(
+        weasel::KeyEvent(ibus::Shift_L, ibus::RELEASE_MASK | ibus::SHIFT_MASK));
+    weasel::Status bare2_st;
+    {
+      std::string unused;
+      ParseResponse(client, unused, nullptr, &bare2_st);
+    }
+    std::printf(
+        "Case 12c (Bare Shift_L toggle): after_tap1_ascii=%d after_tap2_ascii=%d\n",
+        bare1_st.ascii_mode ? 1 : 0, bare2_st.ascii_mode ? 1 : 0);
+    if (!bare1_st.ascii_mode || bare2_st.ascii_mode) {
+      std::printf("FAIL Case 12c: Bare Shift_L tap no longer toggles Chinese <-> English!\n");
+      return 1;
+    }
+  }
+
   client.FocusOut();
   client.EndSession();
   client.ShutdownServer();
   client.Disconnect();
 
   env.Cleanup();
-  std::printf("ALL 8 PHASE 2 GOLDEN IPC CASES PASSED!\n");
+  std::printf("ALL 12 PHASE 2 GOLDEN IPC CASES PASSED!\n");
   return 0;
 }

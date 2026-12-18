@@ -136,6 +136,8 @@ bool TranslatorCore::init(const bime_init_config_t& cfg, std::string* err_msg) {
     if (!backend_initialized_) {
         // Log warning: Tier 1 DictStore can still serve lookups even if manifest is absent.
         spdlog::warn("NMT backend init failed (Tier 2 disabled): {}", backend_err);
+    } else {
+        backend_->set_pivot_cache_capacity(lru_.capacity());
     }
 
     if (lang_mgr_.switch_language(cfg.initial_lang) != BIME_OK) {
@@ -187,9 +189,7 @@ bime_status_t TranslatorCore::lookup_dict_batch(uint64_t seq_id,
                 texts[i] = *dict_hits[i];
                 sources[i] = BIME_SRC_DICT;
             } else if (candidates_utf8[i] && candidates_utf8[i][0] != '\0') {
-                auto cached = lru_.get(lang, candidates_utf8[i]);
-                if (cached.has_value() && !cached->empty()) {
-                    texts[i] = std::move(*cached);
+                if (lru_.get_into(lang, candidates_utf8[i], texts[i]) && !texts[i].empty()) {
                     sources[i] = BIME_SRC_LRU;
                 }
             }
@@ -238,9 +238,8 @@ bime_status_t TranslatorCore::translate_async(uint64_t seq_id,
             continue;
         }
         if (!task.candidates[i].empty()) {
-            auto cached = lru_.get(lang, task.candidates[i]);
-            if (cached.has_value() && !cached->empty()) {
-                task.prefilled_texts[i] = std::move(*cached);
+            if (lru_.get_into(lang, task.candidates[i], task.prefilled_texts[i]) &&
+                !task.prefilled_texts[i].empty()) {
                 task.prefilled_sources[i] = BIME_SRC_LRU;
                 continue;
             }
@@ -253,6 +252,12 @@ bime_status_t TranslatorCore::translate_async(uint64_t seq_id,
                 task.oov_texts.push_back(task.candidates[i]);
             }
         }
+    }
+
+    if (!task.oov_texts.empty() && !backend_->is_language_available(lang)) {
+        // Optional language pack not installed on disk: skip NMT and deliver Tier 1 hits immediately.
+        task.skip_nmt = true;
+        task.ready_time = now_fn_();
     }
 
     {
@@ -295,10 +300,11 @@ bime_status_t TranslatorCore::translate_sync(const char* candidate_utf8,
         }
     }
 
-    // LRU lookup second (< 1 ms)
-    if (auto cached = lru_.get(lang, input)) {
-        if (!cached->empty()) {
-            *out_result = allocate_result(0, lang, {*cached}, {BIME_SRC_LRU});
+    // LRU lookup second (< 1 ms, zero extra key allocation)
+    {
+        std::string cached_val;
+        if (lru_.get_into(lang, input, cached_val) && !cached_val.empty()) {
+            *out_result = allocate_result(0, lang, {cached_val}, {BIME_SRC_LRU});
             return BIME_OK;
         }
     }
@@ -311,6 +317,12 @@ bime_status_t TranslatorCore::translate_sync(const char* candidate_utf8,
 
     if (!backend_initialized_) {
         return BIME_ERR_MODEL_UNLOADED;
+    }
+
+    // Graceful missing-model degradation: return empty NMT fallback immediately (< 0.1 ms).
+    if (!backend_->is_language_available(lang)) {
+        *out_result = allocate_result(0, lang, {""}, {BIME_SRC_NONE});
+        return BIME_OK;
     }
 
     auto req = std::make_shared<SyncRequest>();
@@ -349,7 +361,8 @@ bime_status_t TranslatorCore::translate_sync(const char* candidate_utf8,
         return BIME_ERR_INTERNAL;
     }
 
-    *out_result = allocate_result(0, req->lang, {req->result_text}, {BIME_SRC_NMT});
+    const bime_source_t src = req->result_text.empty() ? BIME_SRC_NONE : BIME_SRC_NMT;
+    *out_result = allocate_result(0, req->lang, {req->result_text}, {src});
     return BIME_OK;
 }
 
@@ -411,40 +424,46 @@ void TranslatorCore::execute_async_task(PendingAsyncTask task) {
         return;
     }
 
-    std::vector<std::string> oov_outputs;
-    std::string err;
-    const bool ok = backend_->translate_batch(task.lang, task.oov_texts, oov_outputs, &err);
-    {
-        std::lock_guard<std::mutex> slock(slot_mutex_);
-        last_nmt_activity_ = now_fn_();
-    }
-
-    if (!ok) {
-        spdlog::warn("Async NMT translation failed: {}", err);
-        return;
-    }
-
-    std::unordered_map<std::string, std::string> translated_map;
-    for (size_t i = 0; i < task.oov_texts.size() && i < oov_outputs.size(); ++i) {
-        if (!oov_outputs[i].empty()) {
-            lru_.put(task.lang, task.oov_texts[i], oov_outputs[i]);
-            translated_map.emplace(task.oov_texts[i], oov_outputs[i]);
+    if (!task.skip_nmt) {
+        std::vector<std::string> oov_outputs;
+        std::string err;
+        const bool ok = backend_->translate_batch(task.lang, task.oov_texts, oov_outputs, &err);
+        {
+            std::lock_guard<std::mutex> slock(slot_mutex_);
+            last_nmt_activity_ = now_fn_();
         }
-    }
 
-    // Re-check staleness after NMT execution before invoking async_cb.
-    if (stopping_ ||
-        task.epoch != lang_mgr_.epoch_seq() ||
-        task.submission_id != latest_submission_id_.load(std::memory_order_acquire)) {
-        return;
-    }
-
-    for (size_t idx : task.oov_indices) {
-        auto it = translated_map.find(task.candidates[idx]);
-        if (it != translated_map.end() && !it->second.empty()) {
-            task.prefilled_texts[idx] = it->second;
-            task.prefilled_sources[idx] = BIME_SRC_NMT;
+        if (!ok) {
+            spdlog::warn("Async NMT translation failed: {}", err);
+            return;
         }
+
+        std::unordered_map<std::string, std::string> translated_map;
+        for (size_t i = 0; i < task.oov_texts.size() && i < oov_outputs.size(); ++i) {
+            if (!oov_outputs[i].empty()) {
+                lru_.put(task.lang, task.oov_texts[i], oov_outputs[i]);
+                translated_map.emplace(task.oov_texts[i], oov_outputs[i]);
+            }
+        }
+
+        // Re-check staleness after NMT execution before invoking async_cb.
+        if (stopping_ ||
+            task.epoch != lang_mgr_.epoch_seq() ||
+            task.submission_id != latest_submission_id_.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        for (size_t idx : task.oov_indices) {
+            auto it = translated_map.find(task.candidates[idx]);
+            if (it != translated_map.end() && !it->second.empty()) {
+                task.prefilled_texts[idx] = it->second;
+                task.prefilled_sources[idx] = BIME_SRC_NMT;
+            }
+        }
+    } else if (stopping_ ||
+               task.epoch != lang_mgr_.epoch_seq() ||
+               task.submission_id != latest_submission_id_.load(std::memory_order_acquire)) {
+        return;
     }
 
     if (async_cb_) {

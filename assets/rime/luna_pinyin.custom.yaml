@@ -1,7 +1,68 @@
-# Bilingual-IME luna_pinyin override
-# Defaults to Simplified Chinese and direct-commit punctuation (e.g. '\' -> '、' without selection menu).
+# Like_En luna_pinyin override
+# Aligns base luna_pinyin with luna_pinyin_simp: modern Simplified Chinese lexicon (like_en_pinyin),
+# Qwen-distilled Octagram language model (qwen-zh-hans.gram), direct-commit punctuation, and
+# collision-safe adjacent-letter typo transpositions without destructive broad fuzzy rules.
 patch:
   "switches/@2/reset": 1
+  "translator/dictionary": like_en_pinyin
+  "translator/enable_sentence": true
+  "translator/enable_user_dict": true
+  "translator/enable_completion": true
+  "translator/enable_correction": false
+  "translator/contextual_suggestions": true
+  "translator/max_homophones": 7
+  "grammar/language": qwen-zh-hans
+  "grammar/collocation_max_length": 5
+  "grammar/collocation_min_length": 2
+  "grammar/collocation_penalty": -14
+  "grammar/non_collocation_penalty": -8
+  "grammar/weak_collocation_penalty": -24
+  "grammar/rear_penalty": -18
+  "speller/algebra":
+    # Super-abbreviation & standard v/u spelling normalization (Rime Ice compatible)
+    - erase/^hm$/
+    - erase/^m$/
+    - erase/^n$/
+    - erase/^ng$/
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+    - derive/^([nl])ve$/$1ue/
+    - derive/^([jqxy])u/$1v/
+    - derive/^([nl])ue$/$1ve/
+    - derive/^([jqxy])v/$1u/
+    - derive/un$/uen/correction
+    - derive/ui$/uei/correction
+    - derive/iu$/iou/correction
+    # Collision-safe adjacent-letter typo transpositions (fuzz = kFuzzySpelling:
+    # penalized below exact matches so exact long sentences stay uncorrupted while typos rank #1)
+    - fuzz/^([zcs])h([aeiou])/$1$2h/
+    - fuzz/^([zcs])h/h$1/
+    - fuzz/([rtypsdghklzcbnm])ao$/$1oa/
+    - fuzz/([wrtypsdfghklzcbnm])ang$/$1agn/
+    - fuzz/([wrtypsdfghklzcbnm])ang$/$1nag/
+    - fuzz/([wrtpsdfghklzcbnm])eng$/$1egn/
+    - fuzz/([wrtpsdfghklzcbnm])eng$/$1neg/
+    - fuzz/([qtypdjlxbnm])ing$/$1ign/
+    - fuzz/([qtypdjlxbnm])ing$/$1nig/
+    - fuzz/([rtysdghklzcn])ong$/$1ogn/
+    - fuzz/([rtysdghklzcn])ong$/$1nog/
+    - fuzz/([jqx])ie$/$1ei/
+    - fuzz/([wfghkz])ei$/$1ie/
+    - fuzz/([ypfm])ou$/$1uo/
+    - fuzz/([rtsghkzc])ui$/$1iu/
+    - fuzz/([qjlxnm])iu$/$1ui/
+    - fuzz/([nlyjqx])ue$/$1eu/
+    - fuzz/^([wghk])ai$/$1ia/
+    - fuzz/([qtpdjlxbnm])iao$/$1ioa/
+    - fuzz/([qjlxn])iang$/$1aing/
+    - fuzz/([qrtysdghjklzxcn])uan$/$1una/
+    - fuzz/([qrtysdghjklzxcn])uan$/$1aun/
+    - fuzz/([wrtypsdfghklzcbnm])an$/$1na/
+    - fuzz/([wrpsdfghklzcbnm])en$/$1ne/
+    - fuzz/([qypjlxbnm])in$/$1ni/
+    - fuzz/([qrtysdghjklzxc])un$/$1nu/
+    - fuzz/([rtsdghkzc])o(u|ng)$/$1o/
+    - fuzz/(.+)ong$/$1on/
   "recognizer/patterns/punct": ~
   "punctuator/import_preset": ~
   "punctuator/half_shape":

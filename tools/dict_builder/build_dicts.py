@@ -27,287 +27,179 @@ from pathlib import Path
 
 CEDICT_LINE_RE = re.compile(r"^(\S+)\s+(\S+)\s+\[([^\]]+)\]\s+/(.+)/\s*$")
 CJK_HEADWORD_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff]{1,12}$")
+CJK_ANY_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+HANGUL_ANY_RE = re.compile(r"[\uac00-\ud7a3]")
 PINYIN_TONE_RE = re.compile(r"\b[a-zA-ZüÜ]+[1-5]\b")
+JA_RUBY_RE = re.compile(
+    r"\^\([^()]*（[^（）]*）[^()]*\)|\^\([^()]*\)|\^（[^（）]*）"
+)
+JA_SAME_AS_PREFIX_RE = re.compile(
+    r"^[（(]\s*(?:日本語に同じ|日本語とほぼ同じ|日本語と同様)\s*[）)]\s*"
+)
 PARENS_RE = re.compile(
-    r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|<[^<>]*>"
+    r"\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|〔[^〔〕]*〕|<[^<>]*>"
 )
 CL_RE = re.compile(r"\bCL\s*:[^/;]*", re.IGNORECASE)
 WHITESPACE_RE = re.compile(r"\s+")
+SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,;:!?])")
 
-# Curated high-frequency IME overrides so critical everyday words are 100% natural.
-# Tuple format: (commit_text, alt_text)
-CURATED_OVERRIDES: dict[str, dict[str, tuple[str, str | None]]] = {
-    "EN": {
-        "战斗": ("fight", "combat"),
-        "战痘": ("fight acne", "acne care"),
-        "颤抖": ("tremble", "shiver"),
-        "栈道": ("plank road", "cliff walkway"),
-        "火锅": ("hotpot", "hot pot"),
-        "人工智能": ("artificial intelligence", "AI"),
-        "你好": ("hello", "hi"),
-        "谢谢": ("thank you", "thanks"),
-        "电脑": ("computer", "PC"),
-        "手机": ("mobile phone", "cell phone"),
-        "会议": ("meeting", "conference"),
-        "开会": ("hold a meeting", "meet"),
-        "天气": ("weather", None),
-        "工作": ("work", "job"),
-        "学习": ("study", "learn"),
-        "喜欢": ("like", "be fond of"),
-        "苹果": ("apple", None),
-        "咖啡": ("coffee", None),
-        "朋友": ("friend", None),
-        "问题": ("problem", "question"),
-        "时间": ("time", None),
-        "明天": ("tomorrow", None),
-        "今天": ("today", None),
-        "现在": ("now", None),
-        "中国": ("China", None),
-        "北京": ("Beijing", None),
-        "上海": ("Shanghai", None),
-        "吃饭": ("eat", "have a meal"),
-        "喝水": ("drink water", None),
-        "睡觉": ("sleep", None),
-        "高兴": ("happy", "glad"),
-        "对不起": ("sorry", "excuse me"),
-        "没关系": ("no problem", "it's okay"),
-        "再见": ("goodbye", "bye"),
-        "早上好": ("good morning", None),
-        "晚安": ("good night", None),
-        "公司": ("company", None),
-        "学校": ("school", None),
-        "老师": ("teacher", None),
-        "学生": ("student", None),
-        "医生": ("doctor", None),
-        "医院": ("hospital", None),
-        "火车": ("train", None),
-        "飞机": ("airplane", None),
-        "地铁": ("subway", "metro"),
-        "电影": ("movie", "film"),
-        "音乐": ("music", None),
-        "编程": ("programming", "coding"),
-        "软件": ("software", None),
-        "硬件": ("hardware", None),
-        "网络": ("network", "internet"),
-        "数据": ("data", None),
-        "安全": ("security", "safety"),
-        "翻译": ("translate", "translation"),
-        "输入法": ("input method", "IME"),
-        "东西": ("thing", "stuff"),
-    },
-    "JA": {
-        "战斗": ("戦闘", "戦う"),
-        "战痘": ("ニキビ対策", "ニキビケア"),
-        "颤抖": ("震える", "身震い"),
-        "栈道": ("桟道", "崖の歩道"),
-        "火锅": ("火鍋", "鍋料理"),
-        "人工智能": ("人工知能", "AI"),
-        "你好": ("こんにちは", "やあ"),
-        "谢谢": ("ありがとう", "感謝"),
-        "电脑": ("コンピュータ", "パソコン"),
-        "手机": ("携帯電話", "スマホ"),
-        "会议": ("会議", "ミーティング"),
-        "开会": ("会議を開く", "開会する"),
-        "天气": ("天気", "天候"),
-        "工作": ("仕事", "働く"),
-        "学习": ("勉強する", "学ぶ"),
-        "喜欢": ("好き", "好む"),
-        "苹果": ("りんご", "アップル"),
-        "咖啡": ("コーヒー", None),
-        "朋友": ("友達", "友人"),
-        "问题": ("問題", "質問"),
-        "时间": ("時間", None),
-        "明天": ("明日", None),
-        "今天": ("今日", None),
-        "现在": ("今", "現在"),
-        "中国": ("中国", None),
-        "北京": ("北京", None),
-        "上海": ("上海", None),
-        "吃饭": ("食事する", "食べる"),
-        "喝水": ("水を飲む", None),
-        "睡觉": ("寝る", "眠る"),
-        "高兴": ("嬉しい", None),
-        "对不起": ("すみません", "ごめんなさい"),
-        "没关系": ("大丈夫", "構わない"),
-        "再见": ("さようなら", "またね"),
-        "早上好": ("おはよう", None),
-        "晚安": ("おやすみ", None),
-        "公司": ("会社", None),
-        "学校": ("学校", None),
-        "老师": ("先生", "教師"),
-        "学生": ("学生", None),
-        "医生": ("医者", "医師"),
-        "医院": ("病院", None),
-        "火车": ("列車", "電車"),
-        "飞机": ("飛行機", None),
-        "地铁": ("地下鉄", None),
-        "电影": ("映画", None),
-        "音乐": ("音楽", None),
-        "编程": ("プログラミング", None),
-        "软件": ("ソフトウェア", None),
-        "硬件": ("ハードウェア", None),
-        "网络": ("ネットワーク", "ネット"),
-        "数据": ("データ", None),
-        "安全": ("安全", "セキュリティ"),
-        "翻译": ("翻訳", None),
-        "输入法": ("入力方式", "IME"),
-        "东西": ("もの", "品物"),
-        "茶": ("お茶", "茶"),
-    },
-    "KO": {
-        "战斗": ("전투", "싸우다"),
-        "战痘": ("여드름 관리", "트러블 케어"),
-        "颤抖": ("떨다", "전율하다"),
-        "栈道": ("잔도", "절벽 길"),
-        "火锅": ("훠궈", "샤브샤브"),
-        "人工智能": ("인공지능", "AI"),
-        "你好": ("안녕하세요", "안녕"),
-        "谢谢": ("감사합니다", "고마워"),
-        "电脑": ("컴퓨터", "PC"),
-        "手机": ("휴대전화", "스마트폰"),
-        "会议": ("회의", "미팅"),
-        "开会": ("회의하다", "개회하다"),
-        "天气": ("날씨", None),
-        "工作": ("일", "일하다"),
-        "学习": ("공부하다", "배우다"),
-        "喜欢": ("좋아하다", None),
-        "苹果": ("사과", None),
-        "咖啡": ("커피", None),
-        "朋友": ("친구", None),
-        "问题": ("문제", "질문"),
-        "时间": ("시간", None),
-        "明天": ("내일", None),
-        "今天": ("오늘", None),
-        "现在": ("지금", "현재"),
-        "中国": ("중국", None),
-        "北京": ("베이징", None),
-        "上海": ("상하이", None),
-        "吃饭": ("식사하다", "밥 먹다"),
-        "喝水": ("물 마시다", None),
-        "睡觉": ("자다", "수면"),
-        "高兴": ("기쁘다", "행복하다"),
-        "对不起": ("죄송합니다", "미안해요"),
-        "没关系": ("괜찮아요", None),
-        "再见": ("안녕히 가세요", "잘 가요"),
-        "早上好": ("좋은 아침", None),
-        "晚安": ("안녕히 주무세요", "잘 자요"),
-        "公司": ("회사", None),
-        "学校": ("학교", None),
-        "老师": ("선생님", "교사"),
-        "学生": ("학생", None),
-        "医生": ("의사", None),
-        "医院": ("병원", None),
-        "火车": ("기차", None),
-        "飞机": ("비행기", None),
-        "地铁": ("지하철", None),
-        "电影": ("영화", None),
-        "音乐": ("음악", None),
-        "编程": ("프로그래밍", "코딩"),
-        "软件": ("소프트웨어", None),
-        "硬件": ("하드웨어", None),
-        "网络": ("네트워크", "인터넷"),
-        "数据": ("데이터", None),
-        "安全": ("보안", "안전"),
-        "翻译": ("번역", None),
-        "输入法": ("입력기", "IME"),
-        "东西": ("물건", "것"),
-    },
-    "FR": {
-        "战斗": ("combat", "combattre"),
-        "战痘": ("anti-acné", "soin acné"),
-        "颤抖": ("trembler", "frissonner"),
-        "栈道": ("chemin en planches", "passerelle"),
-        "火锅": ("fondue chinoise", None),
-        "人工智能": ("intelligence artificielle", "IA"),
-        "你好": ("bonjour", "salut"),
-        "谢谢": ("merci", "remercier"),
-        "电脑": ("ordinateur", "PC"),
-        "手机": ("téléphone portable", "mobile"),
-        "会议": ("réunion", "conférence"),
-        "开会": ("tenir une réunion", "se réunir"),
-        "天气": ("météo", "temps"),
-        "工作": ("travail", "travailler"),
-        "学习": ("étudier", "apprendre"),
-        "喜欢": ("aimer", None),
-        "苹果": ("pomme", None),
-        "咖啡": ("café", None),
-        "朋友": ("ami", None),
-        "问题": ("problème", "question"),
-        "时间": ("temps", "heure"),
-        "明天": ("demain", None),
-        "今天": ("aujourd'hui", None),
-        "现在": ("maintenant", None),
-        "中国": ("Chine", None),
-        "北京": ("Pékin", None),
-        "上海": ("Shanghai", None),
-        "吃饭": ("manger", None),
-        "喝水": ("boire de l'eau", None),
-        "睡觉": ("dormir", None),
-        "高兴": ("heureux", "content"),
-        "对不起": ("pardon", "désolé"),
-        "没关系": ("pas de problème", "ce n'est rien"),
-        "再见": ("au revoir", "salut"),
-        "早上好": ("bonjour", None),
-        "晚安": ("bonne nuit", None),
-        "公司": ("entreprise", "société"),
-        "学校": ("école", None),
-        "老师": ("professeur", "enseignant"),
-        "学生": ("étudiant", "élève"),
-        "医生": ("médecin", "docteur"),
-        "医院": ("hôpital", None),
-        "火车": ("train", None),
-        "飞机": ("avion", None),
-        "地铁": ("métro", None),
-        "电影": ("film", "cinéma"),
-        "音乐": ("musique", None),
-        "编程": ("programmation", None),
-        "软件": ("logiciel", None),
-        "硬件": ("matériel", None),
-        "网络": ("réseau", "internet"),
-        "数据": ("données", None),
-        "安全": ("sécurité", None),
-        "翻译": ("traduire", "traduction"),
-        "输入法": ("méthode de saisie", "IME"),
-        "东西": ("chose", "objet"),
-    },
-}
+DEFAULT_OVERRIDES_PATH = Path(__file__).resolve().parent / "curated_overrides.json"
 
-EN_REJECT_RE = re.compile(
+EN_RAW_REJECT_RE = re.compile(
     r"(?:\bvariant of\b|\bold variant\b|\barchaic variant\b|\berhua variant\b|"
-    r"\bsurname\b|\babbr\.?\s+for\b|\babbreviation\b|\bsame as\b|\bused in\b|"
-    r"\bclassifier for\b|\bkangxi radical\b|\balso written\b|\balso pr\.|"
-    r"\btaiwan pr\.|\brefers to\b|\bone of the\b|\bcounty in\b|\bdistrict of\b|"
-    r"\bprefecture\b|\btownship\b|^see\s+|^lit\.|^fig\.)",
+    r"\bsurname\b|\babbr\.?\s+(?:for|of|to)\b|\babbreviation\b|\bsame as\b|"
+    r"\bused in\b|\bclassifier for\b|\bkangxi radical\b|\balso written\b|"
+    r"\balso called\b|\balso translated\b|\balso pr\.?\b|\btaiwan pr\.?\b|"
+    r"\bpr\.\s*\[|\brefers to\b|\b(?:mandarin|prc|tw|taiwan|japanese|korean)\s+equivalent\b|"
+    r"\bone of the\b|\bcounty in\b|\bdistrict of\b|\bprefecture\b|\btownship\b|"
+    r"^see\s+|^see also\b|^lit\.|^fig\.|^CL\s*:)",
     re.IGNORECASE,
 )
 
-FR_REJECT_RE = re.compile(
+EN_CLAUSE_REJECT_RE = re.compile(
+    r"(?:\bsb\b|\bsb's\b|\bsth\b|\betc\.?\b|\be\.g\.|\bi\.e\.|\besp\.|"
+    r"\busu\.|\bapprox\.|\borig\.|\blit\.|\bfig\.|[:\"|~～^])",
+    re.IGNORECASE,
+)
+
+EN_PREP_TO_NEXT = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "this",
+        "that",
+        "these",
+        "those",
+        "my",
+        "your",
+        "his",
+        "her",
+        "its",
+        "our",
+        "their",
+        "one's",
+        "some",
+        "any",
+        "no",
+        "all",
+        "every",
+        "each",
+        "date",
+        "perfection",
+        "death",
+        "boot",
+        "wit",
+        "extremes",
+        "excess",
+        "zero",
+        "oneself",
+        "whom",
+        "what",
+        "which",
+        "nothing",
+        "nowhere",
+        "heaven",
+        "hell",
+    }
+)
+
+FR_RAW_REJECT_RE = re.compile(
     r"(?:\bvariante de\b|\bancienne variante\b|\bnom de famille\b|\babréviation\b|"
     r"\bclassificateur\b|\butilisé dans\b|\bradical kangxi\b|\bégalement écrit\b|"
-    r"\bpron\.\b|^voir\s+|\bdynastie\b|\bdistrict de\b|\bcomté de\b)",
+    r"\bpron\.?\b|^voir\s+|\bcf\.?\b|\bdynastie\b|\bdistrict de\b|\bcomté de\b)",
+    re.IGNORECASE,
+)
+
+FR_CLAUSE_REJECT_RE = re.compile(
+    r"(?:\bqch\b|\bqqch\b|\bqqn\b|\betc\.?\b|\bcf\.?\b|[:\"|~～^])",
     re.IGNORECASE,
 )
 
 JA_REJECT_RE = re.compile(
     r"(?:日本語に同じ|日本語とほぼ同じ|日本語と同様|異体字|旧字体|略称|百家姓|"
     r"姓の一つ|中国人の姓|の地名|の国名|の王朝|の別称|の古称|に同じ|"
-    r"を指す|のこと$|の状態$|部首|漢字の一つ)"
+    r"を指す|のこと$|の状態$|部首|漢字の一つ|"
+    r"の別表記|の異表記|の児化|の別形|の古形|の簡体字|の繁体字|の略記|"
+    r"の一つ$|の一種$|の呼称$|の俗称$|の駒)"
 )
 
 KO_REJECT_RE = re.compile(
     r"(?:중국인의 성|성의 하나|백가성|옛 이름|나라 이름|땅 이름|지명|"
-    r"의 약자|의 이체자|를 뜻하는|을 이르는|성씨|부수|한자의 하나)"
+    r"의 약자|의 이체자|를 뜻하는|을 이르는|성씨|부수|한자의 하나|"
+    r"의 연호|의 일종|의 하나|을 가리킴|를 가리킴|의 뜻$)"
 )
 
 DIALECT_OR_ARCHAIC_HINT_RE = re.compile(
-    r"\((?:dialect|coll\.|colloquial|archaic|literary|dated|slang|obs\.|obsolete|"
-    r"cantonese|hakka|min nan|taiwan|wu|regional|fig\.|arch\.|fam\.|vulg\.|"
-    r"広東語|方言|古用法|文語|俗語|廃語|방언|고어|문어|속어)\)",
+    r"[（(][^()（）]*(?:dialect|coll\.|colloquial|archaic|literary|dated|slang|"
+    r"obs\.|obsolete|cantonese|hakka|min nan|taiwan|tw|wu|regional|fig\.|"
+    r"arch\.|fam\.|vulg\.|old|derog\.|humorous|euphem\.|"
+    r"広東語|方言|古語|古用法|文語|俗語|廃語|閩南語|방언|고어|문어|속어)[^()（）]*[）)]",
     re.IGNORECASE,
 )
+
+TECHNICAL_DOMAIN_HINT_RE = re.compile(
+    r"[（(][^()（）]*(?:math\.|physics|music|botany|zoology|chem\.|astron\.|"
+    r"geol\.|anatomy|martial arts|opera|chess|mahjong|tcm|myth\.|buddhism|"
+    r"taoism|linguistics|grammar|medicine|med\.|law|elec\.|mech\.)[^()（）]*[）)]",
+    re.IGNORECASE,
+)
+
+MODERN_TECH_HINT_RE = re.compile(
+    r"[（(][^()（）]*(?:computing|internet|software|it|tech)[^()（）]*[）)]",
+    re.IGNORECASE,
+)
+
+TILDE_RE = re.compile(r"[~～〜]")
 ELLIPSIS_RE = re.compile(r"\.\.\.|…")
 
-FORBIDDEN_ARTIFACT_RE = re.compile(r"[;\(\)\[\]（）【】]|CL\s*:", re.IGNORECASE)
+FORBIDDEN_ARTIFACT_RE = re.compile(r"[;\(\)\[\]（）【】〔〕|^]|CL\s*:", re.IGNORECASE)
+
+
+def load_curated_overrides(
+    path: Path = DEFAULT_OVERRIDES_PATH,
+) -> dict[str, dict[str, tuple[str, str | None]]]:
+    """Load curated IME overrides from JSON with strict artifact validation."""
+    if not path.is_file():
+        return {"EN": {}, "JA": {}, "KO": {}, "FR": {}}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    overrides_obj = raw.get("overrides", {})
+    result: dict[str, dict[str, tuple[str, str | None]]] = {}
+    for lang, mapping in overrides_obj.items():
+        lang_map: dict[str, tuple[str, str | None]] = {}
+        for word_zh, pair in mapping.items():
+            if not CJK_HEADWORD_RE.match(word_zh):
+                raise ValueError(f"Invalid curated CJK headword ({lang}): {word_zh!r}")
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError(
+                    f"Curated override for {lang}:{word_zh} must be [commit, alt]"
+                )
+            commit_text, alt_text = pair[0], pair[1]
+            if not isinstance(commit_text, str) or not commit_text.strip():
+                raise ValueError(f"Empty curated commit_text for {lang}:{word_zh}")
+            if commit_text != commit_text.strip() or FORBIDDEN_ARTIFACT_RE.search(
+                commit_text
+            ):
+                raise ValueError(
+                    f"Curated commit_text has forbidden artifact ({lang}:{word_zh}): {commit_text!r}"
+                )
+            if alt_text is not None:
+                if not isinstance(alt_text, str) or not alt_text.strip():
+                    raise ValueError(f"Invalid curated alt_text for {lang}:{word_zh}")
+                if alt_text != alt_text.strip() or FORBIDDEN_ARTIFACT_RE.search(
+                    alt_text
+                ):
+                    raise ValueError(
+                        f"Curated alt_text has forbidden artifact ({lang}:{word_zh}): {alt_text!r}"
+                    )
+            lang_map[word_zh] = (commit_text, alt_text)
+        result[lang] = lang_map
+    return result
+
+
+CURATED_OVERRIDES: dict[str, dict[str, tuple[str, str | None]]] = (
+    load_curated_overrides()
+)
 
 
 @dataclass
@@ -318,9 +210,10 @@ class Candidate:
 
 
 class TradToSimpNormalizer:
-    """Deterministic Traditional-to-Simplified converter built from CEDICT & CFDICT."""
+    """Deterministic Traditional-to-Simplified converter built from CC-CEDICT."""
 
     def __init__(self) -> None:
+        self.identity_words: set[str] = set()
         self.word_map: dict[str, str] = {}
         self.char_map: dict[str, str] = {}
 
@@ -328,24 +221,34 @@ class TradToSimpNormalizer:
         char_counts: dict[str, collections.Counter[str]] = collections.defaultdict(
             collections.Counter
         )
+        raw_pairs: list[tuple[str, str]] = []
         for line in lines:
             m = CEDICT_LINE_RE.match(line.strip())
             if not m:
                 continue
             trad, simp, _, _ = m.groups()
-            if trad != simp:
-                self.word_map.setdefault(trad, simp)
+            raw_pairs.append((trad, simp))
+            if trad == simp:
+                self.identity_words.add(simp)
             if len(trad) == len(simp):
                 for tc, sc in zip(trad, simp):
-                    if tc != sc:
-                        char_counts[tc][sc] += 1
+                    # Count BOTH tc == sc and tc != sc so common simplified chars
+                    # are never corrupted by a single variant/typo entry.
+                    char_counts[tc][sc] += 1
+
+        for trad, simp in raw_pairs:
+            if trad != simp and trad not in self.identity_words:
+                self.word_map.setdefault(trad, simp)
+
         for tc, counts in char_counts.items():
             sc, top_n = counts.most_common(1)[0]
-            if top_n / sum(counts.values()) >= 0.85:
+            if sc != tc and top_n / sum(counts.values()) >= 0.85:
                 self.char_map.setdefault(tc, sc)
 
     def normalize(self, text: str) -> str:
         text = text.strip()
+        if text in self.identity_words:
+            return text
         if text in self.word_map:
             return self.word_map[text]
         return "".join(self.char_map.get(ch, ch) for ch in text)
@@ -397,14 +300,51 @@ def strip_nested_parens(text: str) -> str:
 
 
 def strip_edge_punct(text: str) -> str:
-    return text.strip(" \t\r\n.,;:!?。、；：！？·•—–-/\"'“”‘’")
+    return text.strip(" \t\r\n.,;:!?。、；：！？·•—–-/\"'“”‘’「」『』")
+
+
+def normalize_en_infinitive(text: str) -> str:
+    """Strip leading 'to ' from EN verb infinitives while preserving prepositional 'to'."""
+    if not text.lower().startswith("to "):
+        return text
+    rest = text[3:].strip()
+    if not rest:
+        return text
+    rest_words = rest.split()
+    first_word = rest_words[0].lower().strip(".,;:")
+    if first_word in EN_PREP_TO_NEXT:
+        return text
+    if 1 <= len(rest_words) <= 4:
+        return rest
+    return text
 
 
 def clean_single_clause(raw: str, lang: str, pinyin_plain: str = "") -> str | None:
+    s = raw.strip()
+    if not s:
+        return None
+
+    # Check raw-level reject rules BEFORE stripping punctuation/parens
+    # so markers like "also pr. [xia4zai4]" or "「帐号」の別表記" are caught reliably.
+    if lang == "EN":
+        if EN_RAW_REJECT_RE.search(s):
+            return None
+    elif lang == "FR":
+        if FR_RAW_REJECT_RE.search(s):
+            return None
+    elif lang == "JA":
+        s = JA_RUBY_RE.sub("", s)
+        s = JA_SAME_AS_PREFIX_RE.sub("", s).strip()
+        if not s or JA_REJECT_RE.search(s):
+            return None
+    elif lang == "KO" and KO_REJECT_RE.search(s):
+        return None
+
     # Strip balanced parentheticals first so "(CL:...)" is removed cleanly without leaving "(".
-    s = strip_nested_parens(raw)
+    s = strip_nested_parens(s)
     s = CL_RE.sub("", s)
     s = WHITESPACE_RE.sub(" ", s)
+    s = SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
     s = strip_edge_punct(s)
     if not s:
         return None
@@ -416,17 +356,18 @@ def clean_single_clause(raw: str, lang: str, pinyin_plain: str = "") -> str | No
         return None
 
     if lang == "EN":
-        if EN_REJECT_RE.search(s):
+        if CJK_ANY_RE.search(s):
             return None
-        if s.lower().startswith("to ") and not s.lower().startswith("to be "):
-            rest = s[3:].strip()
-            if 1 <= len(rest.split()) <= 2:
-                s = rest
+        if EN_RAW_REJECT_RE.search(s) or EN_CLAUSE_REJECT_RE.search(s):
+            return None
+        s = normalize_en_infinitive(s)
         words = s.split()
         if not (1 <= len(words) <= 4) or len(s) > 32:
             return None
     elif lang == "FR":
-        if FR_REJECT_RE.search(s):
+        if CJK_ANY_RE.search(s):
+            return None
+        if FR_RAW_REJECT_RE.search(s) or FR_CLAUSE_REJECT_RE.search(s):
             return None
         if pinyin_plain and s.lower().replace(" ", "") == pinyin_plain:
             return None
@@ -438,14 +379,14 @@ def clean_single_clause(raw: str, lang: str, pinyin_plain: str = "") -> str | No
             return None
         if len(s) > 14:
             return None
-        if s.endswith(("こと", "もの", "状態", "意味", "飲物")):
+        if s.endswith(("こと", "もの", "状態", "意味", "飲物", "さま", "である")):
             return None
     elif lang == "KO":
         if KO_REJECT_RE.search(s):
             return None
-        if len(s) > 16:
+        if len(s) > 14 or len(s.split()) > 4:
             return None
-        if s.isascii():
+        if s.isascii() or not HANGUL_ANY_RE.search(s):
             return None
     return s
 
@@ -460,31 +401,54 @@ def extract_cedict_clauses(
     segments = [seg.strip() for seg in gloss_str.split("/") if seg.strip()]
 
     for seg_idx, seg in enumerate(segments):
-        has_dialect_hint = bool(DIALECT_OR_ARCHAIC_HINT_RE.search(seg))
-        # Reject obviously verbose multi-clause definitions before splitting ';'
-        if ";" in seg:
-            sub_parts = [p.strip() for p in seg.split(";") if p.strip()]
-            if len(sub_parts) > 3 or any(len(p.split()) > 4 for p in sub_parts):
-                continue
-        else:
-            sub_parts = [seg]
+        # Skip whole-segment metadata redirects before splitting on ';'
+        if lang == "EN" and EN_RAW_REJECT_RE.match(seg):
+            continue
+        if lang == "FR" and FR_RAW_REJECT_RE.match(seg):
+            continue
+
+        seg_has_dialect = bool(DIALECT_OR_ARCHAIC_HINT_RE.search(seg))
+        seg_has_tech_domain = bool(TECHNICAL_DOMAIN_HINT_RE.search(seg))
+        sub_parts = [
+            p.strip() for p in re.split(r";(?![^()]*\))", seg) if p.strip()
+        ]
 
         for sub_idx, sub in enumerate(sub_parts):
+            sub_has_dialect = bool(DIALECT_OR_ARCHAIC_HINT_RE.search(sub))
+            sub_has_tech_domain = bool(TECHNICAL_DOMAIN_HINT_RE.search(sub))
+            sub_has_modern_tech = bool(MODERN_TECH_HINT_RE.search(sub))
+
             cleaned = clean_single_clause(sub, lang, pinyin_plain=pinyin_plain)
             if not cleaned:
                 continue
             words = len(cleaned.split())
+            lower_c = cleaned.lower()
             score = 100
             if not proper_noun:
                 score += 40
             if is_direct:
                 score += 20
-            if has_dialect_hint:
-                score -= 35
+            if sub_has_dialect or (seg_has_dialect and sub_idx == 0):
+                score -= 45
+            if sub_has_tech_domain or (seg_has_tech_domain and sub_idx == 0):
+                score -= 18
+            if sub_has_modern_tech:
+                score += 8
             if words <= 2:
                 score += 20
             elif words == 3:
                 score += 8
+            if lang == "EN":
+                if "one's" in lower_c:
+                    score -= 25
+                if lower_c.startswith(("a ", "an ", "the ")):
+                    score -= 12
+                if "," in cleaned:
+                    score -= 15
+                if not proper_noun and cleaned[0].isupper() and cleaned != "I" and not cleaned.isupper():
+                    score -= 8
+            elif lang == "FR" and "," in cleaned:
+                score -= 15
             score -= seg_idx * 6 + sub_idx * 3
             score -= len(cleaned) // 6
             results.append((cleaned, score))
@@ -520,12 +484,13 @@ def parse_kaikki_extract(
     """Extract Simplified Chinese -> JA or KO entries from Kaikki per-language JSONL.gz."""
     entries: dict[str, list[Candidate]] = collections.defaultdict(list)
     lang_code_target = lang.lower()
+    # Keep katakana middot intact in JA; split KO on periods & middots too so
+    # synonym lists like "방금. 금방. 금새" split into crisp individual candidates.
     split_re = (
-        re.compile(r"[、。・,;；/]+") if lang == "JA" else re.compile(r"[,;；/]+")
+        re.compile(r"[、。,;；/]+")
+        if lang == "JA"
+        else re.compile(r"[.,;；/·。]+")
     )
-    # Keep katakana middot intact by splitting JA only on 、。 , ; ； /
-    if lang == "JA":
-        split_re = re.compile(r"[、。,;；/]+")
     penalized_tags = {"archaic", "dated", "dialectal", "obsolete", "slang", "rare"}
     order = 0
 
@@ -544,17 +509,26 @@ def parse_kaikki_extract(
                 is_already_simp = raw_word == simp
                 for sense_idx, sense in enumerate(obj.get("senses", [])):
                     sense_tags = {str(t).lower() for t in (sense.get("tags") or [])}
-                    tag_penalty = 30 if (sense_tags & penalized_tags) else 0
+                    tag_penalty = 35 if (sense_tags & penalized_tags) else 0
                     for raw_gloss in sense.get("glosses", []):
-                        if lang == "JA" and JA_REJECT_RE.search(raw_gloss):
+                        gloss_norm = raw_gloss
+                        if lang == "JA":
+                            gloss_norm = JA_RUBY_RE.sub("", gloss_norm)
+                            gloss_norm = JA_SAME_AS_PREFIX_RE.sub("", gloss_norm).strip()
+                            if not gloss_norm or JA_REJECT_RE.search(gloss_norm):
+                                continue
+                        elif lang == "KO" and KO_REJECT_RE.search(gloss_norm):
                             continue
-                        if lang == "KO" and KO_REJECT_RE.search(raw_gloss):
-                            continue
-                        has_hint = bool(DIALECT_OR_ARCHAIC_HINT_RE.search(raw_gloss))
+                        has_hint = bool(DIALECT_OR_ARCHAIC_HINT_RE.search(gloss_norm))
+                        # Strip parentheticals BEFORE splitting so periods/commas inside
+                        # parenthetical notes never break balanced brackets.
+                        gloss_no_parens = strip_nested_parens(gloss_norm)
                         parts = [
-                            p.strip() for p in split_re.split(raw_gloss) if p.strip()
+                            p.strip()
+                            for p in split_re.split(gloss_no_parens)
+                            if p.strip()
                         ]
-                        if len(parts) > 4:
+                        if len(parts) > 5:
                             continue
                         for part_idx, part in enumerate(parts):
                             cleaned = clean_single_clause(part, lang)
@@ -562,7 +536,19 @@ def parse_kaikki_extract(
                                 continue
                             score = 130 + (10 if is_already_simp else 0)
                             score -= sense_idx * 8 + part_idx * 4
-                            score -= tag_penalty + (30 if has_hint else 0)
+                            score -= tag_penalty + (35 if has_hint else 0)
+                            if TILDE_RE.search(cleaned):
+                                score -= 45
+                            if lang == "JA":
+                                if len(cleaned) > 8:
+                                    score -= 25
+                                if "の" in cleaned and len(cleaned) > 6:
+                                    score -= 20
+                            elif lang == "KO":
+                                if len(cleaned.split()) > 2:
+                                    score -= 20
+                                if len(cleaned) > 10:
+                                    score -= 20
                             score -= len(cleaned) // 6
                             entries[simp].append(
                                 Candidate(text=cleaned, score=score, order=order)
@@ -581,7 +567,9 @@ def parse_kaikki_extract(
                     simp = normalizer.normalize(zh_raw)
                     if not CJK_HEADWORD_RE.match(simp):
                         continue
-                    score = 100 - len(cleaned_target) // 6
+                    score = 105 - len(cleaned_target) // 6
+                    if TILDE_RE.search(cleaned_target):
+                        score -= 45
                     entries[simp].append(
                         Candidate(text=cleaned_target, score=score, order=order)
                     )
@@ -613,7 +601,9 @@ def select_best_pair(
 
 
 def finalize_entries(
-    raw_entries: dict[str, list[Candidate]], lang: str
+    raw_entries: dict[str, list[Candidate]],
+    lang: str,
+    overrides: dict[str, dict[str, tuple[str, str | None]]] | None = None,
 ) -> list[tuple[str, str, str | None, int]]:
     rows: dict[str, tuple[str, str | None, int]] = {}
     for word_zh, cands in raw_entries.items():
@@ -624,7 +614,8 @@ def finalize_entries(
             continue
         rows[word_zh] = selected
 
-    for word_zh, (commit_text, alt_text) in CURATED_OVERRIDES.get(lang, {}).items():
+    active_overrides = CURATED_OVERRIDES if overrides is None else overrides
+    for word_zh, (commit_text, alt_text) in active_overrides.get(lang, {}).items():
         if FORBIDDEN_ARTIFACT_RE.search(commit_text):
             raise ValueError(f"Curated commit_text has forbidden artifact: {commit_text}")
         if alt_text and FORBIDDEN_ARTIFACT_RE.search(alt_text):
@@ -696,18 +687,23 @@ def write_sqlite_db(
 
 
 def build_all(
-    lock_path: Path, cache_dir: Path, out_dir: Path, allow_download: bool = False
+    lock_path: Path,
+    cache_dir: Path,
+    out_dir: Path,
+    allow_download: bool = False,
+    overrides_path: Path = DEFAULT_OVERRIDES_PATH,
 ) -> dict[str, int]:
     lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
     source_paths = ensure_sources(lock_data, cache_dir, allow_download=allow_download)
+    overrides = load_curated_overrides(overrides_path)
     built_at_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     normalizer = TradToSimpNormalizer()
     en_raw, cedict_lines = parse_cedict_like(source_paths["cedict"], "EN", gz=True)
+    # Fit Traditional->Simplified normalizer exclusively from authoritative CC-CEDICT.
     normalizer.fit_from_cedict_lines(cedict_lines)
 
-    fr_raw, cfdict_lines = parse_cedict_like(source_paths["cfdict"], "FR", gz=False)
-    normalizer.fit_from_cedict_lines(cfdict_lines)
+    fr_raw, _cfdict_lines = parse_cedict_like(source_paths["cfdict"], "FR", gz=False)
 
     ja_raw = parse_kaikki_extract(source_paths["kaikki_ja"], "JA", normalizer)
     ko_raw = parse_kaikki_extract(source_paths["kaikki_ko"], "KO", normalizer)
@@ -721,7 +717,7 @@ def build_all(
 
     counts: dict[str, int] = {}
     for lang, src_key, raw_map, db_path in lang_bundles:
-        rows = finalize_entries(raw_map, lang)
+        rows = finalize_entries(raw_map, lang, overrides=overrides)
         spec = lock_data["sources"][src_key]
         write_sqlite_db(
             out_path=db_path,
@@ -733,7 +729,9 @@ def build_all(
         )
         counts[lang] = len(rows)
         size_mb = db_path.stat().st_size / (1024 * 1024)
-        print(f"[dict_builder] {lang}: {len(rows):,} entries -> {db_path} ({size_mb:.2f} MB)")
+        print(
+            f"[dict_builder] {lang}: {len(rows):,} entries -> {db_path} ({size_mb:.2f} MB)"
+        )
     return counts
 
 
@@ -744,6 +742,11 @@ def main(argv: list[str] | None = None) -> int:
         "--lock",
         type=Path,
         default=Path(__file__).resolve().parent / "sources.lock.json",
+    )
+    parser.add_argument(
+        "--overrides",
+        type=Path,
+        default=DEFAULT_OVERRIDES_PATH,
     )
     parser.add_argument(
         "--cache-dir",
@@ -761,7 +764,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Download missing sources into --cache-dir",
     )
     args = parser.parse_args(argv)
-    build_all(args.lock, args.cache_dir, args.out_dir, allow_download=args.download)
+    build_all(
+        args.lock,
+        args.cache_dir,
+        args.out_dir,
+        allow_download=args.download,
+        overrides_path=args.overrides,
+    )
     return 0
 
 

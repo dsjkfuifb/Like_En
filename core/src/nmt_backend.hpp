@@ -25,6 +25,12 @@ public:
 
     virtual bool is_loaded() const = 0;
 
+    // Returns true if the model assets for `lang` are installed/available on disk.
+    virtual bool is_language_available(bime_lang_t /*lang*/) const { return true; }
+
+    // Configures internal intermediate pivot cache capacity (0 or N).
+    virtual void set_pivot_cache_capacity(size_t /*capacity*/) {}
+
     virtual bool translate_batch(bime_lang_t lang,
                                  const std::vector<std::string>& inputs_utf8,
                                  std::vector<std::string>& outputs_utf8,

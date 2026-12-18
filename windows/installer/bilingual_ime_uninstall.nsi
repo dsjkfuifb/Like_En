@@ -1,6 +1,6 @@
 ﻿; Like_En Standalone Root Uninstaller Script
 ; Light Futuristic UI + Safe TSF Handoff (prevents taskbar IME indicator freeze)
-; Compiles directly to D:\bilingual-ime\Like_En-0.1.0-uninstall.exe
+; Compiles directly to D:\bilingual-ime\Like_En-0.2.0-uninstall.exe
 ; Works both interactively (Welcome -> Progress -> Finish) and silently (/S).
 
 !include LogicLib.nsh
@@ -9,18 +9,27 @@
 Unicode true
 
 !ifndef BIME_VERSION
-!define BIME_VERSION "0.1.0"
+!define BIME_VERSION "0.2.0"
 !endif
 
 !ifndef OUT_FILE
-!define OUT_FILE "..\..\Like_En-${BIME_VERSION}-uninstall.exe"
+  !ifdef OUT_EXE
+    !define OUT_FILE "${OUT_EXE}"
+  !else
+    !define OUT_FILE "..\..\releases\v${BIME_VERSION}\Like_En-${BIME_VERSION}-uninstall.exe"
+  !endif
 !endif
 
 !define REG_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Like_En"
 !define LEGACY_BIME_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\BilingualIME"
 !define LEGACY_WEASEL_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
 
-Name "卸载 Like_En ${BIME_VERSION}"
+Name "Like_En ${BIME_VERSION}"
+Caption "$(UNINST_CAPTION)"
+BrandingText "Like_En ${BIME_VERSION}"
+InstallButtonText "$(UNINST_BTN)"
+CompletedText "$(UNINST_COMPLETED)"
+DetailsButtonText "$(UNINST_DETAILS)"
 OutFile "${OUT_FILE}"
 
 VIProductVersion "${BIME_VERSION}.0"
@@ -41,14 +50,8 @@ VIAddVersionKey /LANG=2052 "FileVersion" "${BIME_VERSION}"
 !define MUI_HEADERIMAGE_BITMAP "assets\like_en_uninstall_header.bmp"
 !define MUI_HEADER_TRANSPARENT_TEXT
 !define MUI_WELCOMEFINISHPAGE_BITMAP "assets\like_en_uninstall_sidebar.bmp"
-
-!define MUI_WELCOMEPAGE_TITLE_3LINES
-!define MUI_WELCOMEPAGE_TITLE "$(UNINST_WELCOMETITLE)"
-!define MUI_WELCOMEPAGE_TEXT "$(UNINST_WELCOMETEXT)"
-
-!define MUI_FINISHPAGE_TITLE_3LINES
-!define MUI_FINISHPAGE_TITLE "$(UNINST_FINISHTITLE)"
-!define MUI_FINISHPAGE_TEXT "$(UNINST_FINISHTEXT)"
+!define MUI_ABORTWARNING
+!define MUI_ABORTWARNING_TEXT "$(UNINST_ABORT_PROMPT)"
 
 SetCompressor zlib
 RequestExecutionLevel admin
@@ -56,26 +59,72 @@ RequestExecutionLevel admin
 ;--------------------------------
 ; Pages
 
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TITLE "$(UNINST_WELCOMETITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(UNINST_WELCOMETEXT)"
 !insertmacro MUI_PAGE_WELCOME
+
+!define MUI_PAGE_HEADER_TEXT "$(UNINST_PROG_TITLE)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(UNINST_PROG_SUB)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(UNINST_DONE_HDR)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(UNINST_DONE_SUB)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_TEXT "$(UNINST_ABORT_HDR)"
+!define MUI_INSTFILESPAGE_ABORTHEADER_SUBTEXT "$(UNINST_ABORT_SUB)"
 !insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!define MUI_FINISHPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TITLE "$(UNINST_FINISHTITLE)"
+!define MUI_FINISHPAGE_TEXT "$(UNINST_FINISHTEXT)"
 !insertmacro MUI_PAGE_FINISH
+
+SubCaption 3 "$(UNINST_SUBCAP_PROG)"
+SubCaption 4 "$(UNINST_SUBCAP_DONE)"
 
 ;--------------------------------
 ; Languages
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
+SetFont /LANG=${LANG_SIMPCHINESE} "Microsoft YaHei UI" 9
 LangString DISPLAYNAME ${LANG_SIMPCHINESE} "Like_En 智能双语输入法"
 LangString LEGACY_DISPLAYNAME ${LANG_SIMPCHINESE} "Bilingual-IME 双语伴随输入法"
+LangString UNINST_CAPTION ${LANG_SIMPCHINESE} "卸载 Like_En ${BIME_VERSION}"
+LangString UNINST_BTN ${LANG_SIMPCHINESE} "卸载(&U)"
+LangString UNINST_COMPLETED ${LANG_SIMPCHINESE} "卸载完成"
+LangString UNINST_DETAILS ${LANG_SIMPCHINESE} "显示详情(&D)"
+LangString UNINST_SUBCAP_PROG ${LANG_SIMPCHINESE} " - 正在卸载"
+LangString UNINST_SUBCAP_DONE ${LANG_SIMPCHINESE} " - 卸载完成"
+LangString UNINST_ABORT_PROMPT ${LANG_SIMPCHINESE} "确定要退出 Like_En ${BIME_VERSION} 卸载程序吗？"
+LangString UNINST_PROG_TITLE ${LANG_SIMPCHINESE} "正在卸载 Like_En"
+LangString UNINST_PROG_SUB ${LANG_SIMPCHINESE} "正在安全移交系统输入法并清理 Like_En ${BIME_VERSION}，请稍候..."
+LangString UNINST_DONE_HDR ${LANG_SIMPCHINESE} "卸载完成"
+LangString UNINST_DONE_SUB ${LANG_SIMPCHINESE} "Like_En ${BIME_VERSION} 已安全卸载。"
+LangString UNINST_ABORT_HDR ${LANG_SIMPCHINESE} "卸载中止"
+LangString UNINST_ABORT_SUB ${LANG_SIMPCHINESE} "卸载程序未能完成卸载。"
 LangString UNINST_WELCOMETITLE ${LANG_SIMPCHINESE} "卸载 Like_En ${BIME_VERSION}"
-LangString UNINST_WELCOMETEXT ${LANG_SIMPCHINESE} "本向导将安全、彻底地从您的计算机移除 Like_En 智能双语输入法。$\r$\n$\r$\n卸载前会自动执行以下保护：$\r$\n  • 先将当前系统键盘平滑切回原有输入法，避免右下角输入法图标消失或卡顿$\r$\n  • 注销输入法 COM/TSF 服务并停止后台翻译进程$\r$\n  • 清理程序文件、开始菜单快捷方式与注册表残留$\r$\n$\r$\n点击「下一步」立即开始卸载。"
+LangString UNINST_WELCOMETEXT ${LANG_SIMPCHINESE} "本向导将安全、彻底地移除 Like_En 智能双语输入法。$\r$\n$\r$\n卸载前会自动执行以下保护：$\r$\n  • 平滑切回系统原有输入法，避免任务栏图标消失或卡顿$\r$\n  • 注销输入法 COM/TSF 服务并停止后台翻译进程$\r$\n  • 清理程序文件、开始菜单快捷方式与注册表残留$\r$\n$\r$\n点击「卸载」立即开始安全卸载。"
 LangString UNINST_FINISHTITLE ${LANG_SIMPCHINESE} "Like_En 已彻底卸载"
 LangString UNINST_FINISHTEXT ${LANG_SIMPCHINESE} "Like_En 已完成安全清理，系统原有键盘与输入法已自动恢复。$\r$\n$\r$\n已完成清理：$\r$\n  • 已平滑移交系统默认输入法并注销 Like_En TSF/COM 注册$\r$\n  • 已停止后台服务（WeaselServer.exe）并清理开机自启项$\r$\n  • 已移除安装目录、用户自定义配置及全部注册表项"
 
 !insertmacro MUI_LANGUAGE "English"
+SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
 LangString DISPLAYNAME ${LANG_ENGLISH} "Like_En"
 LangString LEGACY_DISPLAYNAME ${LANG_ENGLISH} "Bilingual-IME"
+LangString UNINST_CAPTION ${LANG_ENGLISH} "Uninstall Like_En ${BIME_VERSION}"
+LangString UNINST_BTN ${LANG_ENGLISH} "&Uninstall"
+LangString UNINST_COMPLETED ${LANG_ENGLISH} "Uninstall Complete"
+LangString UNINST_DETAILS ${LANG_ENGLISH} "Show &details"
+LangString UNINST_SUBCAP_PROG ${LANG_ENGLISH} " - Uninstalling"
+LangString UNINST_SUBCAP_DONE ${LANG_ENGLISH} " - Complete"
+LangString UNINST_ABORT_PROMPT ${LANG_ENGLISH} "Are you sure you want to quit the Like_En ${BIME_VERSION} uninstaller?"
+LangString UNINST_PROG_TITLE ${LANG_ENGLISH} "Uninstalling Like_En"
+LangString UNINST_PROG_SUB ${LANG_ENGLISH} "Safely handing off your system IME and removing Like_En ${BIME_VERSION}, please wait..."
+LangString UNINST_DONE_HDR ${LANG_ENGLISH} "Uninstall Complete"
+LangString UNINST_DONE_SUB ${LANG_ENGLISH} "Like_En ${BIME_VERSION} has been safely removed."
+LangString UNINST_ABORT_HDR ${LANG_ENGLISH} "Uninstall Aborted"
+LangString UNINST_ABORT_SUB ${LANG_ENGLISH} "The uninstaller did not finish removing Like_En."
 LangString UNINST_WELCOMETITLE ${LANG_ENGLISH} "Uninstall Like_En ${BIME_VERSION}"
-LangString UNINST_WELCOMETEXT ${LANG_ENGLISH} "This wizard will safely and completely remove Like_En from your computer.$\r$\n$\r$\nSafe removal sequence:$\r$\n  • Smoothly hands off the active keyboard back to your system IME first$\r$\n  • Unregisters TSF/COM components and stops the background service$\r$\n  • Removes installation files, shortcuts, and registry entries$\r$\n$\r$\nClick Next to begin uninstalling."
+LangString UNINST_WELCOMETEXT ${LANG_ENGLISH} "This wizard will safely and completely remove Like_En from your computer.$\r$\n$\r$\nSafe removal sequence:$\r$\n  • Smoothly hands off the active keyboard back to your system IME first$\r$\n  • Unregisters TSF/COM components and stops the background service$\r$\n  • Removes installation files, shortcuts, and registry entries$\r$\n$\r$\nClick Uninstall to begin removing Like_En."
 LangString UNINST_FINISHTITLE ${LANG_ENGLISH} "Like_En Uninstalled"
 LangString UNINST_FINISHTEXT ${LANG_ENGLISH} "Like_En has been cleanly removed and your system input method has been restored.$\r$\n$\r$\nCleaned up:$\r$\n  • Safe TSF profile handoff and COM/TSF unregistration$\r$\n  • Background service (WeaselServer.exe) and startup entry$\r$\n  • Program directory, Start Menu shortcuts, and registry keys"
 
@@ -84,7 +133,7 @@ LangString UNINST_FINISHTEXT ${LANG_ENGLISH} "Like_En has been cleanly removed a
 Section "Uninstall Like_En"
   SectionIn RO
 
-  ; 1. Locate WeaselRoot (supports both Like_En and legacy BilingualIME paths)
+  ; 1. Locate WeaselRoot (supports both Like_En and legacy BilingualIME paths, 0.2.0 & 0.1.0)
   ReadRegStr $R1 HKLM "Software\Rime\Weasel" "WeaselRoot"
   StrCmp $R1 "" 0 have_root
   ReadRegStr $R1 HKLM "${REG_UNINST_KEY}" "InstallLocation"
@@ -93,28 +142,52 @@ Section "Uninstall Like_En"
   StrCmp $R1 "" 0 have_root
   ReadRegStr $R0 HKLM "Software\Rime\Weasel" "InstallDir"
   StrCmp $R0 "" check_default_root
-  IfFileExists "$R0\weasel-${BIME_VERSION}\*.*" 0 check_default_root
+  IfFileExists "$R0\weasel-${BIME_VERSION}\*.*" 0 check_reg_instdir_010
   StrCpy $R1 "$R0\weasel-${BIME_VERSION}"
+  Goto have_root
+check_reg_instdir_010:
+  IfFileExists "$R0\weasel-0.1.0\*.*" 0 check_default_root
+  StrCpy $R1 "$R0\weasel-0.1.0"
   Goto have_root
 
 check_default_root:
-  IfFileExists "D:\Program Files\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_pf64_like_en
+  IfFileExists "D:\Program Files\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_d_like_en_010
   StrCpy $R1 "D:\Program Files\Like_En\weasel-${BIME_VERSION}"
   Goto have_root
 
+check_d_like_en_010:
+  IfFileExists "D:\Program Files\Like_En\weasel-0.1.0\*.*" 0 check_pf64_like_en
+  StrCpy $R1 "D:\Program Files\Like_En\weasel-0.1.0"
+  Goto have_root
+
 check_pf64_like_en:
-  IfFileExists "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_legacy_d
+  IfFileExists "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_pf64_like_en_010
   StrCpy $R1 "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}"
   Goto have_root
 
+check_pf64_like_en_010:
+  IfFileExists "$PROGRAMFILES64\Like_En\weasel-0.1.0\*.*" 0 check_legacy_d
+  StrCpy $R1 "$PROGRAMFILES64\Like_En\weasel-0.1.0"
+  Goto have_root
+
 check_legacy_d:
-  IfFileExists "D:\Program Files\BilingualIME\weasel-${BIME_VERSION}\*.*" 0 check_legacy_pf64
+  IfFileExists "D:\Program Files\BilingualIME\weasel-${BIME_VERSION}\*.*" 0 check_legacy_d_010
   StrCpy $R1 "D:\Program Files\BilingualIME\weasel-${BIME_VERSION}"
   Goto have_root
 
+check_legacy_d_010:
+  IfFileExists "D:\Program Files\BilingualIME\weasel-0.1.0\*.*" 0 check_legacy_pf64
+  StrCpy $R1 "D:\Program Files\BilingualIME\weasel-0.1.0"
+  Goto have_root
+
 check_legacy_pf64:
-  IfFileExists "$PROGRAMFILES64\BilingualIME\weasel-${BIME_VERSION}\*.*" 0 no_root
+  IfFileExists "$PROGRAMFILES64\BilingualIME\weasel-${BIME_VERSION}\*.*" 0 check_legacy_pf64_010
   StrCpy $R1 "$PROGRAMFILES64\BilingualIME\weasel-${BIME_VERSION}"
+  Goto have_root
+
+check_legacy_pf64_010:
+  IfFileExists "$PROGRAMFILES64\BilingualIME\weasel-0.1.0\*.*" 0 no_root
+  StrCpy $R1 "$PROGRAMFILES64\BilingualIME\weasel-0.1.0"
 
 have_root:
   ; If installed uninstaller exists, run it ONCE (avoid double WeaselSetup /u invocation)

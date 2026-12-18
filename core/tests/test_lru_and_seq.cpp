@@ -85,6 +85,12 @@ TEST(LruCacheTest, EvictionPerLanguageIsolationAndConcurrency) {
     EXPECT_EQ(cache.get(BIME_LANG_JA, "b"), "B_JA");
     EXPECT_FALSE(cache.get(BIME_LANG_EN, "b").has_value());
 
+    // Zero-allocation string_view get_into fast-path
+    std::string out_buf;
+    EXPECT_TRUE(cache.get_into(BIME_LANG_JA, "b", out_buf));
+    EXPECT_EQ(out_buf, "B_JA");
+    EXPECT_FALSE(cache.get_into(BIME_LANG_EN, "missing", out_buf));
+
     // Multi-threaded stress
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
@@ -231,4 +237,67 @@ TEST(TranslatorCoreSeqTest, StaleSeqDroppedAfterInFlightOrLanguageSwitch) {
     ASSERT_EQ(cap.deliveries.size(), 1u);
     EXPECT_EQ(cap.deliveries[0].first, 101u);
     EXPECT_EQ(cap.deliveries[0].second, BIME_LANG_JA);
+}
+
+TEST(TranslatorCoreSeqTest, DuplicateOovBatchIsDeduplicatedBeforeBackend) {
+    struct CallbackCapture {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::vector<std::string> texts;
+        std::vector<uint8_t> sources;
+        bool done = false;
+    } cap;
+
+    auto cb = [](bime_batch_result_t* res, void* user_data) {
+        auto* c = static_cast<CallbackCapture*>(user_data);
+        {
+            std::lock_guard<std::mutex> lock(c->mtx);
+            for (size_t i = 0; i < res->count; ++i) {
+                c->texts.emplace_back(res->items[i].text_utf8 ? res->items[i].text_utf8 : "");
+                c->sources.push_back(res->items[i].source);
+            }
+            c->done = true;
+        }
+        bime_free_result(res);
+        c->cv.notify_all();
+    };
+
+    auto backend = std::make_unique<MockSeqBackend>();
+    auto* backend_ptr = backend.get();
+
+    bime_init_config_t cfg{};
+    cfg.assets_root_utf8 = "";
+    cfg.initial_lang = BIME_LANG_EN;
+    cfg.debounce_ms = 10;
+    cfg.idle_unload_minutes = 10;
+    cfg.lru_capacity = 64;
+
+    bime::TranslatorCore core(cfg, cb, &cap, std::move(backend));
+    ASSERT_TRUE(core.init(cfg));
+
+    const char* cands[] = {"我想去吃火锅", "人工智能正在改变世界", "我想去吃火锅"};
+    ASSERT_EQ(core.translate_async(77, cands, 3), BIME_OK);
+
+    {
+        std::unique_lock<std::mutex> lock(cap.mtx);
+        ASSERT_TRUE(cap.cv.wait_for(lock, std::chrono::seconds(2), [&cap]() {
+            return cap.done;
+        }));
+    }
+
+    // Backend must only receive 2 unique OOV inputs, not 3!
+    EXPECT_EQ(backend_ptr->batch_calls.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock(backend_ptr->log_mutex);
+        ASSERT_EQ(backend_ptr->recorded_inputs.size(), 1u);
+        ASSERT_EQ(backend_ptr->recorded_inputs[0].size(), 2u);
+    }
+
+    std::lock_guard<std::mutex> lock(cap.mtx);
+    ASSERT_EQ(cap.texts.size(), 3u);
+    EXPECT_EQ(cap.texts[0], "nmt_1_我想去吃火锅");
+    EXPECT_EQ(cap.texts[1], "nmt_1_人工智能正在改变世界");
+    EXPECT_EQ(cap.texts[2], "nmt_1_我想去吃火锅");
+    EXPECT_EQ(cap.sources[0], BIME_SRC_NMT);
+    EXPECT_EQ(cap.sources[2], BIME_SRC_NMT);
 }

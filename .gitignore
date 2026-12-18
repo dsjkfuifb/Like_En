@@ -1,6 +1,7 @@
-# Build artifacts
+# Build artifacts & versioned local releases
 build/
 out/
+releases/
 BilingualIME-*.exe
 Like_En-*.exe
 vcpkg_installed/

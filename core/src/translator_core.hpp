@@ -76,6 +76,7 @@ private:
         std::vector<bime_source_t> prefilled_sources;
         std::vector<size_t> oov_indices;
         std::vector<std::string> oov_texts;
+        bool skip_nmt = false;
     };
 
     struct SyncRequest {
@@ -100,7 +101,7 @@ private:
     std::unique_ptr<INmtBackend> backend_;
     bime_async_cb_t async_cb_ = nullptr;
     void* user_data_ = nullptr;
-    uint32_t debounce_ms_ = 150;
+    uint32_t debounce_ms_ = 75;
     uint32_t idle_unload_minutes_ = 10;
     ClockFn now_fn_;
 

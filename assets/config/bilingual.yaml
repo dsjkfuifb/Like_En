@@ -4,7 +4,7 @@ default_lang: "EN"
 cycle_langs: ["EN", "JA", "KO", "FR", "OFF"]
 
 performance:
-  debounce_ms: 150
+  debounce_ms: 75
   sync_commit_timeout_ms: 400
   idle_unload_minutes: 10
   lru_capacity: 4096

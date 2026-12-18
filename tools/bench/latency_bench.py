@@ -522,6 +522,51 @@ def run_tier2_bench(lib: ctypes.CDLL, assets_root: Path, golden: dict[str, Any])
     }
 
 
+def run_pivot_cache_bench(lib: ctypes.CDLL, assets_root: Path, golden: dict[str, Any]) -> dict[str, Any]:
+    """Measure warm zh->en pivot cache reuse speedup when translating KO/FR after EN."""
+    tier2_entries = golden.get("tier2_oov", [])
+    oov_sentences = [e["zh"] for e in tier2_entries if isinstance(e, dict) and e.get("zh")] or [
+        "我想去吃火锅",
+        "明天下午三点开会",
+        "不好意思打扰一下",
+        "人工智能正在改变世界",
+    ]
+    warm_pivot: dict[str, Any] = {}
+    with CoreSession(
+        lib,
+        assets_root,
+        initial_lang=BIME_LANG_EN,
+        debounce_ms=20,
+        idle_unload_minutes=10,
+        lru_capacity=4096,
+    ) as sess:
+        # Populate zh->en pivot cache via EN
+        for s in oov_sentences:
+            rc, res = sess.translate_sync(s, timeout_ms=2000)
+            assert rc == BIME_OK and res is not None and res.items[0][0]
+
+        for lang in (BIME_LANG_KO, BIME_LANG_FR):
+            lname = LANG_NAMES[lang]
+            assert sess.switch_language(lang) == BIME_OK
+            # Warmup 2nd-hop model with an uncached sentence
+            rc, res = sess.translate_sync("今天天气真不错", timeout_ms=2000)
+            assert rc == BIME_OK and res is not None and res.items[0][0]
+
+            times_ms: list[float] = []
+            for s in oov_sentences:
+                t0 = time.perf_counter()
+                rc, res = sess.translate_sync(s, timeout_ms=400)
+                dt = (time.perf_counter() - t0) * 1000.0
+                assert rc == BIME_OK and res is not None and res.items[0][0]
+                times_ms.append(dt)
+            times_ms.sort()
+            warm_pivot[lname] = {
+                "warm_pivot_p50_ms": round(percentile(times_ms, 50), 2),
+                "warm_pivot_max_ms": round(max(times_ms), 2),
+            }
+    return warm_pivot
+
+
 def run_seq_staleness_stress(lib: ctypes.CDLL, assets_root: Path) -> dict[str, Any]:
     """Rapidly switch EN->JA->KO->FR->OFF while firing async tasks; assert zero stale callbacks."""
     with CoreSession(
@@ -652,6 +697,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[latency_bench] DLL: {dll_path}")
     tier1 = run_tier1_bench(lib, assets_root, golden)
     tier2 = run_tier2_bench(lib, assets_root, golden)
+    pivot_reuse = run_pivot_cache_bench(lib, assets_root, golden)
     stress = run_seq_staleness_stress(lib, assets_root)
 
     # Run idle unload check in a fresh isolated subprocess so earlier handles don't skew RSS
@@ -674,6 +720,7 @@ def main(argv: list[str] | None = None) -> int:
         "dll_path": str(dll_path),
         "tier1": tier1,
         "tier2": tier2,
+        "pivot_reuse": pivot_reuse,
         "seq_staleness": stress,
         "idle_lifecycle": idle,
         "all_slas_pass": (
@@ -692,10 +739,13 @@ def main(argv: list[str] | None = None) -> int:
         f"| 战斗->'{tier1['zhandou_en']}' | PASS={tier1['sla_pass']}"
     )
     for lg, stats in tier2["per_lang"].items():
+        extra = ""
+        if lg in pivot_reuse:
+            extra = f", warm_pivot_P50={pivot_reuse[lg]['warm_pivot_p50_ms']:.1f} ms"
         print(
             f"Tier 2 ({lg}): sync P50={stats['sync_p50_ms']:.1f} ms, "
             f"P95={stats['sync_p95_ms']:.1f} ms, max={stats['sync_max_ms']:.1f} ms, "
-            f"async={stats['async_e2e_ms']:.1f} ms | PASS={stats['sla_pass']}"
+            f"async={stats['async_e2e_ms']:.1f} ms{extra} | PASS={stats['sla_pass']}"
         )
     print(
         f"Single-char OOV filter: {tier2['single_char_oov_filtered']} | "

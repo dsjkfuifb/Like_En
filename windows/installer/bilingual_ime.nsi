@@ -1,6 +1,6 @@
 ﻿; Like_En NSIS Installer Script
 ; Light Futuristic UI + Offline Neural Companion IME (Weasel + CTranslate2 CPU INT8)
-; Outputs directly to D:\bilingual-ime\Like_En-0.1.0-setup.exe
+; Outputs directly to D:\bilingual-ime\Like_En-0.2.0-setup.exe
 
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -11,7 +11,7 @@
 Unicode true
 
 !ifndef BIME_VERSION
-!define BIME_VERSION "0.1.0"
+!define BIME_VERSION "0.2.0"
 !endif
 
 !ifndef BIME_BUILD
@@ -23,7 +23,11 @@ Unicode true
 !endif
 
 !ifndef OUT_FILE
-!define OUT_FILE "..\..\Like_En-${BIME_VERSION}-setup.exe"
+!ifdef OUT_EXE
+!define OUT_FILE "${OUT_EXE}"
+!else
+!define OUT_FILE "..\..\releases\v${BIME_VERSION}\Like_En-${BIME_VERSION}-setup.exe"
+!endif
 !endif
 
 !define WEASEL_ROOT "$INSTDIR\weasel-${BIME_VERSION}"
@@ -32,6 +36,8 @@ Unicode true
 !define LEGACY_WEASEL_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Weasel"
 
 Name "Like_En ${BIME_VERSION}"
+BrandingText "Like_En ${BIME_VERSION}"
+UninstallCaption "$(UNINST_CAPTION)"
 OutFile "${OUT_FILE}"
 
 VIProductVersion "${BIME_VERSION}.${BIME_BUILD}"
@@ -59,23 +65,10 @@ VIAddVersionKey /LANG=2052 "FileVersion" "${BIME_VERSION}"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "assets\like_en_install_sidebar.bmp"
 !define MUI_UNWELCOMEFINISHPAGE_BITMAP "assets\like_en_uninstall_sidebar.bmp"
 
-!define MUI_WELCOMEPAGE_TITLE_3LINES
-!define MUI_WELCOMEPAGE_TITLE "$(WELCOMETITLE)"
-!define MUI_WELCOMEPAGE_TEXT "$(WELCOMETEXT)"
-
-!define MUI_FINISHPAGE_TITLE_3LINES
-!define MUI_FINISHPAGE_TITLE "$(FINISHTITLE)"
-!define MUI_FINISHPAGE_TEXT "$(FINISHTEXT)"
-!define MUI_FINISHPAGE_RUN "$INSTDIR\WeaselSetup.exe"
-!define MUI_FINISHPAGE_RUN_PARAMETERS "/settings"
-!define MUI_FINISHPAGE_RUN_TEXT "$(FINISHRUN_SETTINGS)"
-
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "$(UNCONFIRM_TEXT)"
-
-!ifdef USE_LZMA
-SetCompressor /SOLID lzma
-!else
+!ifdef USE_ZLIB
 SetCompressor zlib
+!else
+SetCompressor /SOLID lzma
 !endif
 
 RequestExecutionLevel admin
@@ -83,21 +76,41 @@ RequestExecutionLevel admin
 ;--------------------------------
 ; Pages
 
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TITLE "$(WELCOMETITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(WELCOMETEXT)"
 !insertmacro MUI_PAGE_WELCOME
+
 !insertmacro MUI_PAGE_LICENSE "${STAGE_DIR}\LICENSE.txt"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+
+!define MUI_FINISHPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TITLE "$(FINISHTITLE)"
+!define MUI_FINISHPAGE_TEXT "$(FINISHTEXT)"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\WeaselSetup.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS "/settings"
+!define MUI_FINISHPAGE_RUN_TEXT "$(FINISHRUN_SETTINGS)"
 !insertmacro MUI_PAGE_FINISH
 
+!define MUI_WELCOMEPAGE_TITLE_3LINES
+!define MUI_WELCOMEPAGE_TITLE "$(UNINST_WELCOMETITLE)"
+!define MUI_WELCOMEPAGE_TEXT "$(UNINST_WELCOMETEXT)"
 !insertmacro MUI_UNPAGE_WELCOME
-!insertmacro MUI_UNPAGE_CONFIRM
+
 !insertmacro MUI_UNPAGE_INSTFILES
+
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!define MUI_FINISHPAGE_TITLE_3LINES
+!define MUI_FINISHPAGE_TITLE "$(UNINST_FINISHTITLE)"
+!define MUI_FINISHPAGE_TEXT "$(UNINST_FINISHTEXT)"
 !insertmacro MUI_UNPAGE_FINISH
 
 ;--------------------------------
 ; Languages
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
+SetFont /LANG=${LANG_SIMPCHINESE} "Microsoft YaHei UI" 9
 LangString DISPLAYNAME ${LANG_SIMPCHINESE} "Like_En 智能双语输入法"
 LangString LEGACY_DISPLAYNAME ${LANG_SIMPCHINESE} "Bilingual-IME 双语伴随输入法"
 LangString LNKFORBIME_SETTINGS ${LANG_SIMPCHINESE} "Like_En 设置与使用指南"
@@ -110,13 +123,18 @@ LangString CONFIRMATION ${LANG_SIMPCHINESE} '检测到旧版本输入法，安�
 LangString SYSTEMVERSIONNOTOK ${LANG_SIMPCHINESE} "您的系统不被支持，最低系统要求: Windows 8.1 x64!"
 LangString X64REQUIRED ${LANG_SIMPCHINESE} "Like_En 需要 64 位 Windows 系统。"
 LangString WELCOMETITLE ${LANG_SIMPCHINESE} "欢迎安装 Like_En ${BIME_VERSION}"
-LangString WELCOMETEXT ${LANG_SIMPCHINESE} "Like_En 是一款纯本地离线运行的智能双语伴随拼音输入法。$\r$\n$\r$\n核心体验：$\r$\n  • 浅色未来感横排双行候选框，每行容纳 7 个词，译文无括号对齐$\r$\n  • ← / → 左右选词，↑ / ↓ 上下选拼音光标，操作更顺手$\r$\n  • Space 上屏中文，Shift + Space / Shift + 1~7 直出外文译文$\r$\n  • 内置 EN / JA / KO / FR 四语离线词库与 INT8 神经翻译，隐私零上传$\r$\n$\r$\n点击「下一步」开始安装。"
+LangString WELCOMETEXT ${LANG_SIMPCHINESE} "Like_En 是一款纯本地离线运行的智能双语伴随拼音输入法。$\r$\n$\r$\n核心体验：$\r$\n  • 浅色未来感横排双行候选框，每行容纳 7 个词，译文无括号对齐$\r$\n  • ← / → 左右选词，↑ / ↓ 上下选拼音光标，支持拼音纠错容错$\r$\n  • Space 上屏中文，Shift + Space / Shift + 1~7 直出外文译文$\r$\n  • 内置 EN / JA / KO / FR 四语离线词库 + 英语离线长句翻译，日/韩/法长句包可在设置中按需下载$\r$\n$\r$\n点击「下一步」开始安装。"
 LangString FINISHTITLE ${LANG_SIMPCHINESE} "Like_En 安装就绪"
 LangString FINISHTEXT ${LANG_SIMPCHINESE} "已自动配置「简体拼音 · 浅色未来感 · 每行 7 词」并启动后台服务。$\r$\n$\r$\n快捷上手：$\r$\n  • ← / → 选词  |  ↑ / ↓ 选拼音  |  Space 中文  |  Shift+Space 译文$\r$\n  • Shift+1~7 选词直译  |  Ctrl+Shift+L 切换 EN/JA/KO/FR/OFF$\r$\n  • 按 Win+Space 切换至 Like_En 即可输入（升级覆盖后重启已开应用即生效）"
 LangString FINISHRUN_SETTINGS ${LANG_SIMPCHINESE} "打开 Like_En 双语设置与键位指南"
-LangString UNCONFIRM_TEXT ${LANG_SIMPCHINESE} "即将平滑卸载 Like_En 并自动切回系统原有输入法，确保任务栏键盘无卡顿、零残留。"
+LangString UNINST_CAPTION ${LANG_SIMPCHINESE} "卸载 Like_En ${BIME_VERSION}"
+LangString UNINST_WELCOMETITLE ${LANG_SIMPCHINESE} "卸载 Like_En ${BIME_VERSION}"
+LangString UNINST_WELCOMETEXT ${LANG_SIMPCHINESE} "本向导将安全、彻底地移除 Like_En 智能双语输入法。$\r$\n$\r$\n卸载前会自动执行以下保护：$\r$\n  • 平滑切回系统原有输入法，避免任务栏图标消失或卡顿$\r$\n  • 注销输入法 COM/TSF 服务并停止后台翻译进程$\r$\n  • 清理程序文件、开始菜单快捷方式与注册表残留$\r$\n$\r$\n点击「卸载」立即开始安全卸载。"
+LangString UNINST_FINISHTITLE ${LANG_SIMPCHINESE} "Like_En 已彻底卸载"
+LangString UNINST_FINISHTEXT ${LANG_SIMPCHINESE} "Like_En 已完成安全清理，系统原有键盘与输入法已自动恢复。$\r$\n$\r$\n已完成清理：$\r$\n  • 已平滑移交系统默认输入法并注销 Like_En TSF/COM 注册$\r$\n  • 已停止后台服务（WeaselServer.exe）并清理开机自启项$\r$\n  • 已移除安装目录、用户自定义配置及全部注册表项"
 
 !insertmacro MUI_LANGUAGE "English"
+SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
 LangString DISPLAYNAME ${LANG_ENGLISH} "Like_En"
 LangString LEGACY_DISPLAYNAME ${LANG_ENGLISH} "Bilingual-IME"
 LangString LNKFORBIME_SETTINGS ${LANG_ENGLISH} "Like_En Settings & Guide"
@@ -129,11 +147,15 @@ LangString CONFIRMATION ${LANG_ENGLISH} "A previous version was detected and wil
 LangString SYSTEMVERSIONNOTOK ${LANG_ENGLISH} "Your Windows version is not supported. Minimum required: Windows 8.1 x64!"
 LangString X64REQUIRED ${LANG_ENGLISH} "Like_En requires a 64-bit Windows operating system."
 LangString WELCOMETITLE ${LANG_ENGLISH} "Welcome to Like_En ${BIME_VERSION}"
-LangString WELCOMETEXT ${LANG_ENGLISH} "Like_En is a 100% offline neural bilingual Pinyin input method.$\r$\n$\r$\nHighlights:$\r$\n  • Light Futuristic horizontal 2-row bar (7 candidates per row)$\r$\n  • Left/Right select candidate | Up/Down navigate Pinyin syllables$\r$\n  • Space commits Chinese | Shift+Space or Shift+1~7 commits translation$\r$\n  • Built-in offline EN / JA / KO / FR dictionaries & INT8 CPU models$\r$\n$\r$\nClick Next to begin installation."
+LangString WELCOMETEXT ${LANG_ENGLISH} "Like_En is a 100% offline neural bilingual Pinyin input method.$\r$\n$\r$\nHighlights:$\r$\n  • Light Futuristic horizontal 2-row bar (7 candidates per row)$\r$\n  • Left/Right select word | Up/Down navigate Pinyin | Typo correction$\r$\n  • Space commits Chinese | Shift+Space or Shift+1~7 commits translation$\r$\n  • Built-in EN / JA / KO / FR offline dicts + EN neural model (JA/KO/FR packs on demand)$\r$\n$\r$\nClick Next to begin installation."
 LangString FINISHTITLE ${LANG_ENGLISH} "Like_En is Ready"
 LangString FINISHTEXT ${LANG_ENGLISH} "Deployed Simplified Pinyin (7-word Light Futuristic theme) and started the service.$\r$\n$\r$\nQuick Guide:$\r$\n  • Left/Right: Select word | Up/Down: Move Pinyin | Shift+Space: Translate$\r$\n  • Shift+1~7: Direct N-th translation | Ctrl+Shift+L: Cycle EN/JA/KO/FR/OFF$\r$\n  • Press Win+Space to switch to Like_En and start typing."
 LangString FINISHRUN_SETTINGS ${LANG_ENGLISH} "Open Like_En Settings & Quick Guide"
-LangString UNCONFIRM_TEXT ${LANG_ENGLISH} "Like_En will safely hand off your active keyboard back to your system IME and remove all program files cleanly."
+LangString UNINST_CAPTION ${LANG_ENGLISH} "Uninstall Like_En ${BIME_VERSION}"
+LangString UNINST_WELCOMETITLE ${LANG_ENGLISH} "Uninstall Like_En ${BIME_VERSION}"
+LangString UNINST_WELCOMETEXT ${LANG_ENGLISH} "This wizard will safely and completely remove Like_En from your computer.$\r$\n$\r$\nSafe removal sequence:$\r$\n  • Smoothly hands off the active keyboard back to your system IME first$\r$\n  • Unregisters TSF/COM components and stops the background service$\r$\n  • Removes installation files, shortcuts, and registry entries$\r$\n$\r$\nClick Uninstall to begin removing Like_En."
+LangString UNINST_FINISHTITLE ${LANG_ENGLISH} "Like_En Uninstalled"
+LangString UNINST_FINISHTEXT ${LANG_ENGLISH} "Like_En has been cleanly removed and your system input method has been restored.$\r$\n$\r$\nCleaned up:$\r$\n  • Safe TSF profile handoff and COM/TSF unregistration$\r$\n  • Background service (WeaselServer.exe) and startup entry$\r$\n  • Program directory, Start Menu shortcuts, and registry keys"
 
 ;--------------------------------
 
@@ -243,7 +265,9 @@ Section "Like_En Core & Input Method"
   File "${STAGE_DIR}\start_service.bat"
   File "${STAGE_DIR}\stop_service.bat"
   File "${STAGE_DIR}\rime.dll"
-  File "${STAGE_DIR}\WinSparkle.dll"
+  File "${STAGE_DIR}\weasel.ico"
+  File "${STAGE_DIR}\zh.ico"
+  File "${STAGE_DIR}\en.ico"
 
   ; Like_En translation core (/MD, CPU INT8) & runtime DLLs
   File "${STAGE_DIR}\translator_core.dll"
@@ -254,11 +278,14 @@ Section "Like_En Core & Input Method"
   File "${STAGE_DIR}\spdlog.dll"
   File "${STAGE_DIR}\fmt.dll"
 
-  ; Shared Rime schemas & opencc + Like_En overrides
+  ; Shared Rime schemas, modern Simplified dicts (Rime Ice), Qwen Octagram model & opencc + Like_En overrides
   SetOutPath "$INSTDIR\data"
   File "${STAGE_DIR}\data\*.yaml"
   File /nonfatal "${STAGE_DIR}\data\*.txt"
-  File /nonfatal "${STAGE_DIR}\data\*.gram"
+  File "${STAGE_DIR}\data\*.gram"
+
+  SetOutPath "$INSTDIR\data\cn_dicts"
+  File "${STAGE_DIR}\data\cn_dicts\*.dict.yaml"
 
   SetOutPath "$INSTDIR\data\opencc"
   File "${STAGE_DIR}\data\opencc\*.json"
@@ -280,17 +307,29 @@ Section "Like_En Core & Input Method"
   SetOutPath "$INSTDIR\assets\models"
   File "${STAGE_DIR}\assets\models\manifest.json"
 !ifndef NO_MODELS
+!if /FileExists "${STAGE_DIR}\assets\models\opus-mt-zh-en-int8\model.bin"
   SetOutPath "$INSTDIR\assets\models\opus-mt-zh-en-int8"
   File "${STAGE_DIR}\assets\models\opus-mt-zh-en-int8\*.*"
+!endif
+!if /FileExists "${STAGE_DIR}\assets\models\opus-mt-tc-big-zh-ja-int8\model.bin"
   SetOutPath "$INSTDIR\assets\models\opus-mt-tc-big-zh-ja-int8"
   File "${STAGE_DIR}\assets\models\opus-mt-tc-big-zh-ja-int8\*.*"
+!endif
+!if /FileExists "${STAGE_DIR}\assets\models\opus-mt-en-fr-int8\model.bin"
   SetOutPath "$INSTDIR\assets\models\opus-mt-en-fr-int8"
   File "${STAGE_DIR}\assets\models\opus-mt-en-fr-int8\*.*"
+!endif
+!if /FileExists "${STAGE_DIR}\assets\models\opus-mt-tc-big-en-ko-int8\model.bin"
   SetOutPath "$INSTDIR\assets\models\opus-mt-tc-big-en-ko-int8"
   File "${STAGE_DIR}\assets\models\opus-mt-tc-big-en-ko-int8\*.*"
 !endif
+!endif
 
   SetOutPath "$INSTDIR"
+
+  ; Persist WeaselRoot BEFORE WeaselSetup registers TSF so RegisterProfiles()
+  ; points IconFile to the versioned <WeaselRoot>\weasel.ico path.
+  WriteRegStr HKLM SOFTWARE\Rime\Weasel "WeaselRoot" "$INSTDIR"
 
   ; Register x86 + x64 TSF COM & Like_En IME profile silently
   StrCpy $R2 "/s"
@@ -329,12 +368,14 @@ userdir_ready:
   File "${STAGE_DIR}\assets\rime\luna_pinyin.custom.yaml"
   File "${STAGE_DIR}\assets\rime\luna_pinyin_simp.custom.yaml"
 
-  ; Remove stale legacy schema build artifacts
+  ; Remove stale legacy schema & pre-upgrade lexicon build artifacts so deploy rebuilds cleanly
   Delete "$R3\build\bopomofo*"
   Delete "$R3\build\cangjie5*"
   Delete "$R3\build\quick5*"
   Delete "$R3\build\stroke*"
   Delete "$R3\build\terra_pinyin*"
+  Delete "$R3\build\luna_pinyin*"
+  Delete "$R3\build\like_en_pinyin*"
   Delete "$R3\build\default.yaml"
   Delete "$R3\build\weasel.yaml"
 
@@ -354,8 +395,15 @@ userdir_ready:
   ; Start WeaselServer.exe safely at user level (de-elevated via shell token)
   ExecWait '"$INSTDIR\WeaselSetup.exe" /runserver'
 
-  StrCmp $0 "Upgrade" 0 +2
+  ; Flush Shell icon cache and safely refresh TextInputHost on upgrade so
+  ; taskbar / language bar icons immediately pick up the new versioned .ico files
+  ; without ever touching explorer.exe.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+  StrCmp $0 "Upgrade" 0 skip_upgrade_icon_refresh
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM TextInputHost.exe'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   SetRebootFlag true
+skip_upgrade_icon_refresh:
 SectionEnd
 
 Section "Start Menu Shortcuts"
@@ -392,7 +440,6 @@ clean_userdir:
   RMDir "$R3"
   DeleteRegKey HKCU "Software\Rime"
 
-clean_registry:
   DeleteRegKey HKLM SOFTWARE\Rime
   DeleteRegKey HKLM "${REG_UNINST_KEY}"
   DeleteRegKey HKLM "${LEGACY_BIME_UNINST_KEY}"

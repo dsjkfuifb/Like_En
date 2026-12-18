@@ -1,0 +1,18 @@
+# Like_En Modern Simplified Chinese Pinyin Dictionary
+# Sources: iDvel/rime-ice (GPL-3.0) cn_dicts/{8105,base,ext,others}
+# encoding: utf-8
+---
+name: like_en_pinyin
+version: "2026-03"
+sort: by_weight
+use_preset_vocabulary: false
+import_tables:
+  - cn_dicts/8105
+  - cn_dicts/base
+  - cn_dicts/ext
+  - cn_dicts/others
+...
+# Supplemental common variant readings preserved for compatibility (PROJECT_MASTER_PLAN.md §1.1)
+颤抖	zhan dou	50000
+战痘	zhan dou	30000
+
