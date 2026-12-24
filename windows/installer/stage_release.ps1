@@ -172,7 +172,7 @@ $cnDictsDataDst = Join-Path $weaselDataDst "cn_dicts"
 $cnDictsRimeDst = Join-Path $rimeStageDir "cn_dicts"
 New-Item -ItemType Directory -Force -Path $cnDictsDataDst | Out-Null
 New-Item -ItemType Directory -Force -Path $cnDictsRimeDst | Out-Null
-foreach ($cdf in @("8105.dict.yaml", "base.dict.yaml", "ext.dict.yaml", "others.dict.yaml")) {
+foreach ($cdf in @("8105.dict.yaml", "base.dict.yaml", "ext.dict.yaml", "others.dict.yaml", "like_en_en_mix.dict.yaml")) {
     $srcDict = Join-Path $cnDictsSrcDir $cdf
     Assert-CopyFile -Source $srcDict -DestDir $cnDictsDataDst
     Assert-CopyFile -Source $srcDict -DestDir $cnDictsRimeDst

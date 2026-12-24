@@ -280,9 +280,52 @@ void fix_french_elision_spaces(std::string& s) {
     }
 }
 
+bool is_ascii_alpha(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+bool is_ascii_upper(unsigned char c) {
+    return c >= 'A' && c <= 'Z';
+}
+
+bool is_ascii_lower(unsigned char c) {
+    return c >= 'a' && c <= 'z';
+}
+
+bool is_ascii_alnum(unsigned char c) {
+    return is_ascii_alpha(c) || (c >= '0' && c <= '9');
+}
+
+char to_lower_ascii_char(unsigned char c) {
+    return is_ascii_upper(c) ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+}
+
+char to_upper_ascii_char(unsigned char c) {
+    return is_ascii_lower(c) ? static_cast<char>(c - 'a' + 'A') : static_cast<char>(c);
+}
+
+bool equals_ignore_case_ascii(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (to_lower_ascii_char(static_cast<unsigned char>(a[i])) !=
+            to_lower_ascii_char(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void fix_punctuation_spacing(std::string& s, bime_lang_t lang) {
     // Strip space before universal closing punctuation
-    for (const char* pat : {" .", " ,", " )", " ]", " %"}) {
+    for (const char* pat : {" .", " ,", " )", " ]", " }", " %",
+                            " \xE3\x80\x82", " \xE3\x80\x81",  // 。 、
+                            " \xEF\xBC\x81", " \xEF\xBC\x9F",  // ！ ？
+                            " \xEF\xBC\x8C", " \xEF\xBC\x9A",  // ， ：
+                            " \xEF\xBC\x9B", " \xEF\xBC\x89",  // ； ）
+                            " \xE3\x80\x91", " \xE3\x80\x8D"}) // 】 」
+    {
         std::string_view sv(pat);
         replace_all(s, sv, sv.substr(1));
     }
@@ -296,26 +339,231 @@ void fix_punctuation_spacing(std::string& s, bime_lang_t lang) {
     // Strip space after opening brackets
     replace_all(s, "( ", "(");
     replace_all(s, "[ ", "[");
+    replace_all(s, "{ ", "{");
+    replace_all(s, "\xEF\xBC\x88 ", "\xEF\xBC\x88");  // （
+    replace_all(s, "\xE3\x80\x90 ", "\xE3\x80\x90");  // 【
+    replace_all(s, "\xE3\x80\x8C ", "\xE3\x80\x8C");  // 「
+
+    // Ensure a single space after comma/semicolon when immediately followed by an ASCII letter
+    // (e.g. "Hello,world" -> "Hello, world", "GitHub,VSCode" -> "GitHub, VSCode") without
+    // touching numbers like "1,000".
+    if (lang == BIME_LANG_EN || lang == BIME_LANG_FR || lang == BIME_LANG_KO) {
+        std::string spaced;
+        spaced.reserve(s.size() + 8);
+        for (size_t i = 0; i < s.size(); ++i) {
+            spaced.push_back(s[i]);
+            if ((s[i] == ',' || s[i] == ';') && i + 1 < s.size() &&
+                is_ascii_alpha(static_cast<unsigned char>(s[i + 1]))) {
+                spaced.push_back(' ');
+            } else if ((lang == BIME_LANG_EN || lang == BIME_LANG_FR) &&
+                       (s[i] == ')' || s[i] == ']') && i + 1 < s.size() &&
+                       is_ascii_alnum(static_cast<unsigned char>(s[i + 1]))) {
+                spaced.push_back(' ');
+            }
+        }
+        s = std::move(spaced);
+    }
 
     if (lang == BIME_LANG_EN) {
         fix_english_contraction_spaces(s);
     } else if (lang == BIME_LANG_FR) {
         fix_french_elision_spaces(s);
     } else if (lang == BIME_LANG_JA) {
-        // Remove stray spaces between CJK/Kana characters or adjacent to JA punctuation.
+        // Remove stray spaces adjacent to CJK/Kana/JA punctuation while preserving
+        // spaces between consecutive ASCII tokens (e.g. "Visual Studio").
         std::string out;
         out.reserve(s.size());
         for (size_t i = 0; i < s.size(); ++i) {
             if (s[i] == ' ' && !out.empty() && i + 1 < s.size()) {
                 const bool prev_non_ascii = static_cast<unsigned char>(out.back()) >= 0x80u;
                 const bool next_non_ascii = static_cast<unsigned char>(s[i + 1]) >= 0x80u;
-                if (prev_non_ascii && next_non_ascii) {
+                if (prev_non_ascii || next_non_ascii) {
                     continue;
                 }
             }
             out.push_back(s[i]);
         }
         s = std::move(out);
+    }
+}
+
+std::vector<std::string> extract_cased_latin_tokens(std::string_view src) {
+    std::vector<std::string> tokens;
+    std::unordered_set<std::string> seen;
+    size_t i = 0;
+    while (i < src.size()) {
+        if (!is_ascii_alnum(static_cast<unsigned char>(src[i]))) {
+            ++i;
+            continue;
+        }
+        const size_t start = i;
+        while (i < src.size() && is_ascii_alnum(static_cast<unsigned char>(src[i]))) {
+            ++i;
+        }
+        std::string_view tok = src.substr(start, i - start);
+        if (tok.size() < 2) {
+            continue;
+        }
+        bool has_upper = false;
+        for (char ch : tok) {
+            if (is_ascii_upper(static_cast<unsigned char>(ch))) {
+                has_upper = true;
+                break;
+            }
+        }
+        if (!has_upper) {
+            continue;
+        }
+        std::string key(tok);
+        if (seen.insert(key).second) {
+            tokens.push_back(std::move(key));
+        }
+    }
+    // Longest tokens first so multi-part names (e.g. VSCode) match before shorter subtokens.
+    std::sort(tokens.begin(), tokens.end(), [](const std::string& a, const std::string& b) {
+        return a.size() > b.size();
+    });
+    return tokens;
+}
+
+void restore_source_latin_tokens(std::string& out, std::string_view source_utf8) {
+    const std::vector<std::string> tokens = extract_cased_latin_tokens(source_utf8);
+    if (tokens.empty() || out.empty()) {
+        return;
+    }
+
+    for (const std::string& tok : tokens) {
+        // Pass 1: Rejoin CamelCase / mixed-case tech tokens split by a single space
+        // (e.g. "vs code" -> "VSCode", "git hub" -> "GitHub", "chat gpt" -> "ChatGPT").
+        if (tok.size() >= 4) {
+            std::vector<size_t> splits;
+            for (size_t sp = 1; sp < tok.size(); ++sp) {
+                const bool cur_upper = is_ascii_upper(static_cast<unsigned char>(tok[sp]));
+                const bool prev_lower = is_ascii_lower(static_cast<unsigned char>(tok[sp - 1]));
+                const bool next_lower =
+                    (sp + 1 < tok.size()) && is_ascii_lower(static_cast<unsigned char>(tok[sp + 1]));
+                if (cur_upper && (prev_lower || (sp >= 2 && next_lower))) {
+                    splits.push_back(sp);
+                }
+            }
+            for (size_t sp : splits) {
+                const std::string_view p1(tok.data(), sp);
+                const std::string_view p2(tok.data() + sp, tok.size() - sp);
+                const size_t pattern_len = tok.size() + 1;
+                size_t pos = 0;
+                while (pos + pattern_len <= out.size()) {
+                    const bool left_ok =
+                        (pos == 0) ||
+                        (!is_ascii_alnum(static_cast<unsigned char>(out[pos - 1])) &&
+                         out[pos - 1] != '\'');
+                    const size_t end = pos + pattern_len;
+                    const bool right_ok =
+                        (end == out.size()) ||
+                        !is_ascii_alnum(static_cast<unsigned char>(out[end]));
+                    if (left_ok && right_ok &&
+                        out[pos + sp] == ' ' &&
+                        equals_ignore_case_ascii(std::string_view(out.data() + pos, sp), p1) &&
+                        equals_ignore_case_ascii(std::string_view(out.data() + pos + sp + 1, p2.size()), p2)) {
+                        out.replace(pos, pattern_len, tok);
+                        pos += tok.size();
+                    } else {
+                        ++pos;
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Restore exact source casing for whole-word matches
+        // (e.g. "python" -> "Python", "api" -> "API", "chatgpt" -> "ChatGPT").
+        // Skip matches immediately preceded by '\'' so French "j'ai" is never altered to "j'AI".
+        size_t pos = 0;
+        while (pos + tok.size() <= out.size()) {
+            const bool left_ok =
+                (pos == 0) ||
+                (!is_ascii_alnum(static_cast<unsigned char>(out[pos - 1])) &&
+                 out[pos - 1] != '\'');
+            const size_t end = pos + tok.size();
+            const bool right_ok =
+                (end == out.size()) ||
+                !is_ascii_alnum(static_cast<unsigned char>(out[end]));
+            if (left_ok && right_ok &&
+                equals_ignore_case_ascii(std::string_view(out.data() + pos, tok.size()), tok)) {
+                out.replace(pos, tok.size(), tok);
+                pos += tok.size();
+            } else {
+                ++pos;
+            }
+        }
+    }
+}
+
+bool is_camel_case_or_dotted_word(std::string_view s, size_t start) {
+    // Preserve intentional lowercase-leading identifiers like "iPhone", "iPad", "macOS", "node.js".
+    size_t i = start;
+    while (i < s.size() &&
+           (is_ascii_alnum(static_cast<unsigned char>(s[i])) || s[i] == '.')) {
+        if (i > start && is_ascii_upper(static_cast<unsigned char>(s[i]))) {
+            return true;
+        }
+        if (s[i] == '.' && i + 1 < s.size() &&
+            is_ascii_alpha(static_cast<unsigned char>(s[i + 1]))) {
+            return true;
+        }
+        ++i;
+    }
+    return false;
+}
+
+size_t skip_leading_delimiters(std::string_view s, size_t pos) {
+    while (pos < s.size()) {
+        if (s[pos] == '"' || s[pos] == '\'' || s[pos] == '(' || s[pos] == '[') {
+            ++pos;
+            continue;
+        }
+        if (pos + 2 < s.size() &&
+            static_cast<unsigned char>(s[pos]) == 0xE2u &&
+            static_cast<unsigned char>(s[pos + 1]) == 0x80u &&
+            static_cast<unsigned char>(s[pos + 2]) == 0x9Cu) {  // “
+            pos += 3;
+            continue;
+        }
+        if (pos + 1 < s.size() &&
+            static_cast<unsigned char>(s[pos]) == 0xC2u &&
+            static_cast<unsigned char>(s[pos + 1]) == 0xABu) {  // «
+            pos += 2;
+            continue;
+        }
+        break;
+    }
+    return pos;
+}
+
+void capitalize_english_pronoun_i(std::string& s) {
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != 'i') {
+            continue;
+        }
+        const bool left_ok =
+            (i == 0) ||
+            (!is_ascii_alnum(static_cast<unsigned char>(s[i - 1])) &&
+             s[i - 1] != '\'' && s[i - 1] != '-' && s[i - 1] != '.');
+        const bool right_ok =
+            (i + 1 == s.size()) ||
+            (!is_ascii_alnum(static_cast<unsigned char>(s[i + 1])) &&
+             s[i + 1] != '.' && s[i + 1] != '-');
+        if (!left_ok || !right_ok) {
+            continue;
+        }
+        // Only capitalize standalone "i" when part of a clause (followed by space/contraction/punct,
+        // or preceded by space/punct in a multi-word phrase) — never turn isolated 1-char "i" into "I".
+        const bool has_clause_context =
+            (i + 1 < s.size() && (s[i + 1] == ' ' || s[i + 1] == '\'' ||
+                                  s[i + 1] == ',' || s[i + 1] == '.' ||
+                                  s[i + 1] == '?' || s[i + 1] == '!')) ||
+            (i > 0 && s[i - 1] == ' ');
+        if (has_clause_context) {
+            s[i] = 'I';
+        }
     }
 }
 
@@ -352,6 +600,61 @@ size_t count_space_words(std::string_view s) {
         }
     }
     return words;
+}
+
+void polish_sentence_capitalization(std::string& out,
+                                    bime_lang_t lang,
+                                    std::string_view source_utf8,
+                                    bool strip_short_period) {
+    if (out.empty() || (lang != BIME_LANG_EN && lang != BIME_LANG_FR)) {
+        return;
+    }
+
+    if (lang == BIME_LANG_EN) {
+        capitalize_english_pronoun_i(out);
+    }
+
+    const size_t word_count = count_space_words(out);
+    const bool ends_with_period =
+        out.back() == '.' &&
+        !(out.size() >= 2 && out[out.size() - 2] == '.') &&
+        !ends_with_known_abbreviation(out);
+    const bool has_terminal_punct =
+        out.back() == '!' || out.back() == '?' ||
+        (ends_with_period && (strip_short_period || source_ends_with_sentence_punct(source_utf8)));
+
+    const bool is_sentence_like = (word_count >= 4) || has_terminal_punct;
+    if (!is_sentence_like) {
+        return;
+    }
+
+    const size_t first_idx = skip_leading_delimiters(out, 0);
+    if (first_idx < out.size() &&
+        is_ascii_lower(static_cast<unsigned char>(out[first_idx])) &&
+        !is_camel_case_or_dotted_word(out, first_idx)) {
+        out[first_idx] = to_upper_ascii_char(static_cast<unsigned char>(out[first_idx]));
+    }
+
+    // Capitalize first letter of subsequent sentences after ". ", "! ", "? ".
+    for (size_t i = 0; i + 2 < out.size(); ++i) {
+        const char ch = out[i];
+        if ((ch == '.' || ch == '!' || ch == '?') && out[i + 1] == ' ') {
+            if (ch == '.') {
+                if (i > 0 && out[i - 1] == '.') {
+                    continue;  // ellipsis
+                }
+                if (ends_with_known_abbreviation(std::string_view(out.data(), i + 1))) {
+                    continue;
+                }
+            }
+            const size_t next_idx = skip_leading_delimiters(out, i + 2);
+            if (next_idx < out.size() &&
+                is_ascii_lower(static_cast<unsigned char>(out[next_idx])) &&
+                !is_camel_case_or_dotted_word(out, next_idx)) {
+                out[next_idx] = to_upper_ascii_char(static_cast<unsigned char>(out[next_idx]));
+            }
+        }
+    }
 }
 
 }  // namespace
@@ -554,7 +857,7 @@ std::string Ct2Backend::post_process_output(
         }
     }
 
-    // 3. Fix Marian/SentencePiece punctuation and contraction/elision spacing.
+    // 3. Fix Marian/SentencePiece punctuation, contraction/elision, and mixed CJK/ASCII spacing.
     fix_punctuation_spacing(out, lang);
     out = collapse_and_trim_whitespace(out);
 
@@ -564,7 +867,10 @@ std::string Ct2Backend::post_process_output(
         out = collapse_and_trim_whitespace(out.substr(1, out.size() - 2));
     }
 
-    // 4. Strip trailing period on short <=3-word non-sentence phrases when source has no punctuation.
+    // 4. Preserve mixed CN/EN Latin tokens from source (rejoin split CamelCase & restore exact casing).
+    restore_source_latin_tokens(out, source_utf8);
+
+    // 5. Strip trailing period on short <=3-word non-sentence phrases when source has no punctuation.
     if (strip_short_period && !out.empty() && !source_ends_with_sentence_punct(source_utf8)) {
         if (lang == BIME_LANG_JA) {
             const std::string_view kJaPeriod("\xE3\x80\x82");  // 。
@@ -584,6 +890,10 @@ std::string Ct2Backend::post_process_output(
             }
         }
     }
+
+    // 6. Polish sentence capitalization for multi-word English/French sentences while
+    //    keeping short 1-3 word dictionary/noun/verb phrases natural lowercase.
+    polish_sentence_capitalization(out, lang, source_utf8, strip_short_period);
 
     return collapse_and_trim_whitespace(out);
 }

@@ -1,6 +1,6 @@
 ﻿; Like_En NSIS Installer Script
 ; Light Futuristic UI + Offline Neural Companion IME (Weasel + CTranslate2 CPU INT8)
-; Outputs directly to D:\bilingual-ime\Like_En-0.2.0-setup.exe
+; Outputs directly to D:\bilingual-ime\releases\v0.3.0\Like_En-0.3.0-setup.exe
 
 !include FileFunc.nsh
 !include LogicLib.nsh
@@ -11,7 +11,7 @@
 Unicode true
 
 !ifndef BIME_VERSION
-!define BIME_VERSION "0.2.0"
+!define BIME_VERSION "0.3.0"
 !endif
 
 !ifndef BIME_BUILD
@@ -360,7 +360,10 @@ Section "Like_En Core & Input Method"
 userdir_ready:
   CreateDirectory "$R3"
 
-  ; Deploy pure-Pinyin 7-word Light Futuristic configs into active RimeUserDir
+  ; Lossless UserDB upgrade preservation:
+  ; NEVER delete $R3\*.userdb or $R3\like_en_user.userdb during installation/upgrade so
+  ; the user's learned typing habits survive intact across versions.
+  ; Only overwrite custom YAML overlays and clean compiled $R3\build\ cache artifacts.
   SetOverwrite on
   SetOutPath "$R3"
   File "${STAGE_DIR}\assets\rime\default.custom.yaml"
@@ -369,6 +372,7 @@ userdir_ready:
   File "${STAGE_DIR}\assets\rime\luna_pinyin_simp.custom.yaml"
 
   ; Remove stale legacy schema & pre-upgrade lexicon build artifacts so deploy rebuilds cleanly
+  ; (never touches *.userdb folders in $R3)
   Delete "$R3\build\bopomofo*"
   Delete "$R3\build\cangjie5*"
   Delete "$R3\build\quick5*"

@@ -58,6 +58,7 @@ public:
 
     static size_t utf8_codepoint_count(const std::string& utf8);
     static bool is_single_char_or_empty(const std::string& utf8);
+    static bool is_ascii_only(const std::string& utf8);
     static bime_batch_result_t* allocate_result(uint64_t seq_id,
                                                 bime_lang_t lang,
                                                 const std::vector<std::string>& texts,

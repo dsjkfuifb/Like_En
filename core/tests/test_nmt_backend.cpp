@@ -270,6 +270,76 @@ TEST(NmtBackendOptimizationTest, SmartPostProcessingCleansArtifactsAndPreservesM
         "鍋食べたい");
 }
 
+TEST(NmtBackendOptimizationTest, MixedCnEnTokenPreservationAndSentenceCapitalization) {
+    // Restore exact casing & rejoin split CamelCase tech tokens from mixed CN/EN source
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "我用Python写代码", "i write code in python."),
+        "I write code in Python.");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "我在VSCode里写代码", "i 'm writing code in vs code."),
+        "I'm writing code in VSCode.");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "用GitHub管理项目", "manage projects with git hub"),
+        "Manage projects with GitHub");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "用ChatGPT写文章", "write articles with chat gpt"),
+        "Write articles with ChatGPT");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "AI正在改变世界", "ai is changing the world."),
+        "AI is changing the world.");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "调用API接口", "call api interface"),
+        "call API interface");
+
+    // Preserve intentional lowercase-leading camelCase identifiers at sentence start
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "我喜欢iPhone", "iphone is very easy to use."),
+        "iPhone is very easy to use.");
+
+    // Short 1-3 word dictionary/noun/verb phrases stay natural lowercase
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "开始", "start"),
+        "start");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "战斗", "fight"),
+        "fight");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "火锅", "hotpot."),
+        "hotpot");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "栈道", "plank road."),
+        "plank road");
+
+    // Multi-word English sentences (>=4 words), pronoun "I", and multi-sentence capitalization
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "我爱你", "i love you."),
+        "I love you");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "今天天气很好我想出去玩", "the weather is nice today. i want to go out."),
+        "The weather is nice today. I want to go out.");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_EN, "用GitHub和VSCode写Python", "use github,vscode (python)code and 1,000 tests"),
+        "Use GitHub, VSCode (Python) code and 1,000 tests");
+
+    // French: preserve "j'ai" elision (do NOT turn into "j'AI") while restoring standalone "AI"
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_FR, "我用AI写代码", "j ' ai écrit du code avec ai ."),
+        "J'ai écrit du code avec AI.");
+
+    // Japanese: strip awkward spaces between ASCII tokens & Japanese particles/kana while keeping ASCII-ASCII spaces
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_JA, "我用Python写代码", "python でコードを書く"),
+        "Pythonでコードを書く");
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_JA, "Visual Studio很好用", "Visual Studio は便利です"),
+        "Visual Studioは便利です");
+
+    // Korean: restore Latin token casing and preserve Korean word spacing
+    EXPECT_EQ(
+        bime::Ct2Backend::post_process_output(BIME_LANG_KO, "我用Python写代码", "저는 python으로 코드를 작성합니다 ."),
+        "저는 Python으로 코드를 작성합니다.");
+}
+
 TEST(NmtBackendOptimizationTest, GracefulMissingModelFallbackKeepsTier1Working) {
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path root = fs::temp_directory_path() / ("bime_slim_missing_" + std::to_string(ts));

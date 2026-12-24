@@ -301,3 +301,77 @@ TEST(TranslatorCoreSeqTest, DuplicateOovBatchIsDeduplicatedBeforeBackend) {
     EXPECT_EQ(cap.sources[0], BIME_SRC_NMT);
     EXPECT_EQ(cap.sources[2], BIME_SRC_NMT);
 }
+
+TEST(TranslatorCoreSeqTest, PureAsciiTokensSkipNmtWhileMixedCnEnTranslates) {
+    struct CallbackCapture {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::vector<std::string> texts;
+        std::vector<uint8_t> sources;
+        bool done = false;
+    } cap;
+
+    auto cb = [](bime_batch_result_t* res, void* user_data) {
+        auto* c = static_cast<CallbackCapture*>(user_data);
+        {
+            std::lock_guard<std::mutex> lock(c->mtx);
+            for (size_t i = 0; i < res->count; ++i) {
+                c->texts.emplace_back(res->items[i].text_utf8 ? res->items[i].text_utf8 : "");
+                c->sources.push_back(res->items[i].source);
+            }
+            c->done = true;
+        }
+        bime_free_result(res);
+        c->cv.notify_all();
+    };
+
+    auto backend = std::make_unique<MockSeqBackend>();
+    auto* backend_ptr = backend.get();
+
+    bime_init_config_t cfg{};
+    cfg.assets_root_utf8 = "";
+    cfg.initial_lang = BIME_LANG_EN;
+    cfg.debounce_ms = 10;
+    cfg.idle_unload_minutes = 10;
+    cfg.lru_capacity = 64;
+
+    bime::TranslatorCore core(cfg, cb, &cap, std::move(backend));
+    ASSERT_TRUE(core.init(cfg));
+
+    // Sync pure-ASCII tokens (e.g. ChatGPT / Python / VSCode) must skip Chinese-source NMT immediately
+    bime_batch_result_t* sync_res = nullptr;
+    ASSERT_EQ(core.translate_sync("ChatGPT", 400, &sync_res), BIME_OK);
+    ASSERT_NE(sync_res, nullptr);
+    EXPECT_EQ(sync_res->items[0].text_utf8, nullptr);
+    EXPECT_EQ(sync_res->items[0].source, BIME_SRC_NONE);
+    bime::TranslatorCore::free_result(sync_res);
+    EXPECT_EQ(backend_ptr->batch_calls.load(), 0);
+
+    // Async batch containing pure-ASCII tokens + mixed CN/EN sentence: ONLY mixed sentence hits NMT
+    const char* cands[] = {"Python", "VSCode", "ChatGPT", "我用Python写代码"};
+    ASSERT_EQ(core.translate_async(88, cands, 4), BIME_OK);
+
+    {
+        std::unique_lock<std::mutex> lock(cap.mtx);
+        ASSERT_TRUE(cap.cv.wait_for(lock, std::chrono::seconds(2), [&cap]() {
+            return cap.done;
+        }));
+    }
+
+    EXPECT_EQ(backend_ptr->batch_calls.load(), 1);
+    {
+        std::lock_guard<std::mutex> lock(backend_ptr->log_mutex);
+        ASSERT_EQ(backend_ptr->recorded_inputs.size(), 1u);
+        ASSERT_EQ(backend_ptr->recorded_inputs[0].size(), 1u);
+        EXPECT_EQ(backend_ptr->recorded_inputs[0][0], "我用Python写代码");
+    }
+
+    std::lock_guard<std::mutex> lock(cap.mtx);
+    ASSERT_EQ(cap.texts.size(), 4u);
+    EXPECT_EQ(cap.texts[0], "");
+    EXPECT_EQ(cap.texts[1], "");
+    EXPECT_EQ(cap.texts[2], "");
+    EXPECT_EQ(cap.texts[3], "nmt_1_我用Python写代码");
+    EXPECT_EQ(cap.sources[0], BIME_SRC_NONE);
+    EXPECT_EQ(cap.sources[3], BIME_SRC_NMT);
+}

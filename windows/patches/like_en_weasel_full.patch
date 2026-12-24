@@ -1,5 +1,5 @@
 diff --git a/RimeWithWeasel/RimeWithWeasel.cpp b/RimeWithWeasel/RimeWithWeasel.cpp
-index 4a104ab..ed75ea5 100644
+index 4a104ab..4bcbab4 100644
 --- a/RimeWithWeasel/RimeWithWeasel.cpp
 +++ b/RimeWithWeasel/RimeWithWeasel.cpp
 @@ -4,14 +4,34 @@
@@ -160,7 +160,7 @@ index 4a104ab..ed75ea5 100644
    }
    m_session_status_map.clear();
  }
-@@ -513,6 +593,331 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
+@@ -513,6 +593,344 @@ void RimeWithWeaselHandler::OnUpdateUI(std::function<void()> const& cb) {
    _UpdateUICallback = cb;
  }
  
@@ -205,6 +205,19 @@ index 4a104ab..ed75ea5 100644
 +    commit_utf8 = cand_zh;
 +
 +  const Bool prev_ascii = rime_api->get_option(session_id, "ascii_mode");
++  const bool silent_session =
++      m_bilingual && m_bilingual->IsSessionSilent(ipc_id);
++  if (!silent_session) {
++    // Let librime process the candidate selection so user_dict & commit_history
++    // record the user's choice identically to Space, while consuming the
++    // Chinese commit string internally so only commit_utf8 (the translation)
++    // is sent to the host application. Never record in password/silent mode.
++    rime_api->select_candidate_on_current_page(session_id, idx);
++    RIME_STRUCT(RimeCommit, discarded_commit);
++    if (rime_api->get_commit(session_id, &discarded_commit)) {
++      rime_api->free_commit(&discarded_commit);
++    }
++  }
 +  rime_api->clear_composition(session_id);
 +  DisarmAsciiComposerShift(session_id);
 +  if (rime_api->get_option(session_id, "ascii_mode") != prev_ascii) {
@@ -492,7 +505,7 @@ index 4a104ab..ed75ea5 100644
  bool RimeWithWeaselHandler::_IsDeployerRunning() {
    HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerMutex");
    bool deployer_detected = hMutex && GetLastError() == ERROR_ALREADY_EXISTS;
-@@ -522,6 +927,24 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
+@@ -522,6 +940,24 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
    return deployer_detected;
  }
  
@@ -517,7 +530,7 @@ index 4a104ab..ed75ea5 100644
  void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
    // if m_ui nullptr, _UpdateUI meaningless
    if (!m_ui)
-@@ -545,6 +968,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+@@ -545,6 +981,7 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
  
    if (!_ShowMessage(weasel_context, weasel_status)) {
      m_ui->Hide();
@@ -525,7 +538,7 @@ index 4a104ab..ed75ea5 100644
      m_ui->Update(weasel_context, weasel_status);
    }
  
-@@ -745,7 +1169,70 @@ inline std::string _GetLabelText(const std::vector<Text>& labels,
+@@ -745,7 +1182,70 @@ inline std::string _GetLabelText(const std::vector<Text>& labels,
    return wtou8(std::wstring(buffer));
  }
  
@@ -596,7 +609,7 @@ index 4a104ab..ed75ea5 100644
    std::wstring body;
    body.reserve(4096);
    std::vector<const char*> actions;
-@@ -801,6 +1288,29 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -801,6 +1301,29 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
      if (has_candidates) {
        _GetCandidateInfo(cinfo, ctx);
      }
@@ -626,7 +639,7 @@ index 4a104ab..ed75ea5 100644
      if (is_composing) {
        const auto& preedit = ctx.composition.preedit;
        const auto& start = ctx.composition.sel_start;
-@@ -909,6 +1419,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+@@ -909,6 +1432,8 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
        .append(std::to_wstring((int)session_status.style.inline_preedit))
        .append(L"\n");
  
@@ -5894,7 +5907,7 @@ index 0000000..525534e
 +}  // namespace like_en_update
 diff --git a/WeaselSetup/UpdateChecker.h b/WeaselSetup/UpdateChecker.h
 new file mode 100644
-index 0000000..ad6e546
+index 0000000..3019d59
 --- /dev/null
 +++ b/WeaselSetup/UpdateChecker.h
 @@ -0,0 +1,113 @@
@@ -5907,7 +5920,7 @@ index 0000000..ad6e546
 +
 +namespace like_en_update {
 +
-+inline constexpr const char* kCurrentVersion = "0.2.0";
++inline constexpr const char* kCurrentVersion = "0.3.0";
 +inline constexpr const wchar_t* kUpdatesRegSubKey =
 +    L"Software\\Rime\\Weasel\\Updates";
 +

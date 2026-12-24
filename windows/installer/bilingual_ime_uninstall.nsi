@@ -1,6 +1,6 @@
 ﻿; Like_En Standalone Root Uninstaller Script
 ; Light Futuristic UI + Safe TSF Handoff (prevents taskbar IME indicator freeze)
-; Compiles directly to D:\bilingual-ime\Like_En-0.2.0-uninstall.exe
+; Compiles directly to D:\bilingual-ime\releases\v0.3.0\Like_En-0.3.0-uninstall.exe
 ; Works both interactively (Welcome -> Progress -> Finish) and silently (/S).
 
 !include LogicLib.nsh
@@ -9,7 +9,7 @@
 Unicode true
 
 !ifndef BIME_VERSION
-!define BIME_VERSION "0.2.0"
+!define BIME_VERSION "0.3.0"
 !endif
 
 !ifndef OUT_FILE
@@ -133,7 +133,7 @@ LangString UNINST_FINISHTEXT ${LANG_ENGLISH} "Like_En has been cleanly removed a
 Section "Uninstall Like_En"
   SectionIn RO
 
-  ; 1. Locate WeaselRoot (supports both Like_En and legacy BilingualIME paths, 0.2.0 & 0.1.0)
+  ; 1. Locate WeaselRoot (supports both Like_En and legacy BilingualIME paths, 0.3.0 / 0.2.0 / 0.1.0)
   ReadRegStr $R1 HKLM "Software\Rime\Weasel" "WeaselRoot"
   StrCmp $R1 "" 0 have_root
   ReadRegStr $R1 HKLM "${REG_UNINST_KEY}" "InstallLocation"
@@ -142,8 +142,12 @@ Section "Uninstall Like_En"
   StrCmp $R1 "" 0 have_root
   ReadRegStr $R0 HKLM "Software\Rime\Weasel" "InstallDir"
   StrCmp $R0 "" check_default_root
-  IfFileExists "$R0\weasel-${BIME_VERSION}\*.*" 0 check_reg_instdir_010
+  IfFileExists "$R0\weasel-${BIME_VERSION}\*.*" 0 check_reg_instdir_020
   StrCpy $R1 "$R0\weasel-${BIME_VERSION}"
+  Goto have_root
+check_reg_instdir_020:
+  IfFileExists "$R0\weasel-0.2.0\*.*" 0 check_reg_instdir_010
+  StrCpy $R1 "$R0\weasel-0.2.0"
   Goto have_root
 check_reg_instdir_010:
   IfFileExists "$R0\weasel-0.1.0\*.*" 0 check_default_root
@@ -151,8 +155,13 @@ check_reg_instdir_010:
   Goto have_root
 
 check_default_root:
-  IfFileExists "D:\Program Files\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_d_like_en_010
+  IfFileExists "D:\Program Files\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_d_like_en_020
   StrCpy $R1 "D:\Program Files\Like_En\weasel-${BIME_VERSION}"
+  Goto have_root
+
+check_d_like_en_020:
+  IfFileExists "D:\Program Files\Like_En\weasel-0.2.0\*.*" 0 check_d_like_en_010
+  StrCpy $R1 "D:\Program Files\Like_En\weasel-0.2.0"
   Goto have_root
 
 check_d_like_en_010:
@@ -161,8 +170,13 @@ check_d_like_en_010:
   Goto have_root
 
 check_pf64_like_en:
-  IfFileExists "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_pf64_like_en_010
+  IfFileExists "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}\*.*" 0 check_pf64_like_en_020
   StrCpy $R1 "$PROGRAMFILES64\Like_En\weasel-${BIME_VERSION}"
+  Goto have_root
+
+check_pf64_like_en_020:
+  IfFileExists "$PROGRAMFILES64\Like_En\weasel-0.2.0\*.*" 0 check_pf64_like_en_010
+  StrCpy $R1 "$PROGRAMFILES64\Like_En\weasel-0.2.0"
   Goto have_root
 
 check_pf64_like_en_010:

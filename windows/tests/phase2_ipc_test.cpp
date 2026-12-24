@@ -77,6 +77,43 @@ std::vector<uint32_t> DecodeUtf8Codepoints(const std::string& s) {
   return out;
 }
 
+bool IsCommonSimplifiedChar(uint32_t cp) {
+  // Whitelist everyday modern GB2312-L2 particle '喔' (U+5594)
+  if (cp == 0x5594) {
+    return true;
+  }
+  // Reject non-BMP (CJK Ext-B+), CJK Ext-A, and CJK Compatibility ideographs
+  if (cp < 0x4E00 || cp > 0x9FFF) {
+    return false;
+  }
+  wchar_t w = static_cast<wchar_t>(cp);
+  char gb[4] = {0};
+  BOOL used_default = FALSE;
+  const int n = WideCharToMultiByte(936, WC_NO_BEST_FIT_CHARS, &w, 1, gb,
+                                    sizeof(gb), nullptr, &used_default);
+  if (n != 2 || used_default) {
+    return false;
+  }
+  const unsigned char lead = static_cast<unsigned char>(gb[0]);
+  const unsigned char trail = static_cast<unsigned char>(gb[1]);
+  // GB2312 Level 1 (3,755 most common Simplified Chinese characters): B0A1..D7F9
+  return (lead >= 0xB0 && lead <= 0xD7 && trail >= 0xA1 && trail <= 0xFE &&
+          !(lead == 0xD7 && trail >= 0xFA));
+}
+
+bool AllCjkCharsCommon(const std::string& utf8) {
+  const auto cps = DecodeUtf8Codepoints(utf8);
+  if (cps.empty()) {
+    return false;
+  }
+  for (uint32_t cp : cps) {
+    if (cp >= 0x80 && !IsCommonSimplifiedChar(cp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 size_t Utf8EditDistance(const std::string& a_utf8, const std::string& b_utf8) {
   const auto a = DecodeUtf8Codepoints(a_utf8);
   const auto b = DecodeUtf8Codepoints(b_utf8);
@@ -998,6 +1035,17 @@ int main() {
   }
 
   // Case 10: Exact-match #1 preservation + collision-safe spelling/transposition tolerance.
+  // Start a clean session so Case 9's CommitTranslation("开始") commit_history does not
+  // trigger contextual_suggestions ("开始"+"zhandou"->"颤抖") during standalone exact-match checks.
+  client.FocusOut();
+  client.EndSession();
+  client.StartSession();
+  client.FocusIn();
+  {
+    std::string unused;
+    ParseResponse(client, unused);
+  }
+  client.TrayCommand(ID_WEASELTRAY_DISABLE_ASCII);
   // Note: Broad dialect fuzzy pairs (z/zh, c/ch, s/sh, an/ang, en/eng, in/ing, n/l, r/l) and
   // QWERTY neighbor corrector (enable_correction) were intentionally removed because they
   // empirically degraded 18-sentence exact top-1 accuracy from 83.3% down to 55.6% (corrupting
@@ -1316,12 +1364,376 @@ int main() {
     }
   }
 
+  // Case 13: v0.3.0 upgrades (13a common-freq ordering & zero rare chars,
+  // 13b personal habit learning via Space AND Shift+Space, 13c mixed CN/EN typing & translation)
+  {
+    client.TrayCommand(ID_WEASELTRAY_DISABLE_ASCII);
+
+    // 13a: woxihuanni top-7 coherence & zero rare chars on common single syllables
+    {
+      if (!TypeKeys(client, "woxihuanni")) {
+        std::printf("FAIL Case 13a: TypeKeys woxihuanni failed\n");
+        return 1;
+      }
+      weasel::Context ctx;
+      std::string unused;
+      ParseResponse(client, unused, &ctx);
+      std::printf("Case 13a (woxihuanni top-%zu):", ctx.cinfo.candies.size());
+      for (size_t i = 0; i < ctx.cinfo.candies.size(); ++i) {
+        std::printf(" [%zu]=%s", i + 1, wtou8(ctx.cinfo.candies[i].str).c_str());
+      }
+      std::printf("\n");
+      client.ClearComposition();
+
+      if (ctx.cinfo.candies.size() < 2 ||
+          wtou8(ctx.cinfo.candies[0].str) != "\xE6\x88\x91\xE5\x96\x9C\xE6\xAC\xA2\xE4\xBD\xA0" ||  // 我喜欢你
+          wtou8(ctx.cinfo.candies[1].str) != "\xE6\x88\x91\xE5\x96\x9C\xE6\xAC\xA2") {              // 我喜欢
+        std::printf("FAIL Case 13a: woxihuanni top-2 must be '我喜欢你', '我喜欢'\n");
+        return 1;
+      }
+      const char* banned_frags[] = {
+          "\xE6\x88\x91\xE5\x96\x9C\xE6\xAC\xA2\xE4\xBD\xA0\xE7\x9A\x84",  // 我喜欢你的
+          "\xE6\x88\x91\xE7\xB3\xBB",                                      // 我系
+          "\xE6\x88\x91\xE6\xB4\x97",                                      // 我洗
+          "\xE6\x88\x91\xE5\x96\x9C",                                      // 我喜
+      };
+      for (size_t i = 0; i < ctx.cinfo.candies.size() && i < 7; ++i) {
+        const std::string cand = wtou8(ctx.cinfo.candies[i].str);
+        if (!AllCjkCharsCommon(cand)) {
+          std::printf("FAIL Case 13a: rare/non-common char in woxihuanni[%zu]='%s'\n",
+                      i + 1, cand.c_str());
+          return 1;
+        }
+        for (const char* bad : banned_frags) {
+          if (cand == bad) {
+            std::printf("FAIL Case 13a: awkward fragment '%s' in woxihuanni top-7\n",
+                        cand.c_str());
+            return 1;
+          }
+        }
+      }
+
+      const char* common_syllables[] = {
+          "shi", "yi", "ji", "li", "de", "wo", "zai", "shuo"};
+      const char* banned_rare_chars[] = {
+          "\xE5\xB1\x8E",  // 屎
+          "\xE5\x98\x9A",  // 嘚
+          "\xE9\x94\x9D",  // 锝
+          "\xE5\x80\xAD",  // 倭
+          "\xE9\x93\x84",  // 铄
+          "\xE6\xA7\x8A",  // 槊
+          "\xE6\x90\xA0",  // 搠
+          "\xE7\x94\xBE",  // 甾
+      };
+      for (const char* syl : common_syllables) {
+        if (!TypeKeys(client, syl)) {
+          std::printf("FAIL Case 13a: TypeKeys '%s' failed\n", syl);
+          return 1;
+        }
+        weasel::Context sctx;
+        ParseResponse(client, unused, &sctx);
+        std::printf("Case 13a ('%s' top-%zu):", syl, sctx.cinfo.candies.size());
+        for (size_t i = 0; i < sctx.cinfo.candies.size() && i < 7; ++i) {
+          std::printf(" %s", wtou8(sctx.cinfo.candies[i].str).c_str());
+        }
+        std::printf("\n");
+        client.ClearComposition();
+
+        if (sctx.cinfo.candies.empty()) {
+          std::printf("FAIL Case 13a: empty candidates for '%s'\n", syl);
+          return 1;
+        }
+        for (size_t i = 0; i < sctx.cinfo.candies.size() && i < 7; ++i) {
+          const std::string cand = wtou8(sctx.cinfo.candies[i].str);
+          if (!AllCjkCharsCommon(cand)) {
+            std::printf("FAIL Case 13a: rare/non-common char '%s' at '%s' rank #%zu\n",
+                        cand.c_str(), syl, i + 1);
+            return 1;
+          }
+          for (const char* bad : banned_rare_chars) {
+            if (cand == bad) {
+              std::printf("FAIL Case 13a: banned rare char '%s' at '%s' rank #%zu\n",
+                          cand.c_str(), syl, i + 1);
+              return 1;
+            }
+          }
+        }
+      }
+    }
+
+    // 13b: Personal habit learning via BOTH Space AND Shift+Space (CommitTranslation)
+    {
+      // Part 1: Space commits promote a non-#1 candidate on 'kaishi' to #1
+      if (!TypeKeys(client, "kaishi")) {
+        std::printf("FAIL Case 13b(Space): TypeKeys kaishi failed\n");
+        return 1;
+      }
+      weasel::Context init_ctx;
+      std::string unused;
+      ParseResponse(client, unused, &init_ctx);
+      client.ClearComposition();
+      if (init_ctx.cinfo.candies.size() < 4) {
+        std::printf("FAIL Case 13b(Space): expected >=4 candidates for kaishi\n");
+        return 1;
+      }
+      const size_t space_init_idx = 2;  // rank #3 (initially NOT #1)
+      const std::string space_target = wtou8(init_ctx.cinfo.candies[space_init_idx].str);
+      if (space_target == wtou8(init_ctx.cinfo.candies[0].str)) {
+        std::printf("FAIL Case 13b(Space): target already #1\n");
+        return 1;
+      }
+      for (int rep = 0; rep < 3; ++rep) {
+        if (!TypeKeys(client, "kaishi")) {
+          std::printf("FAIL Case 13b(Space): rep %d TypeKeys failed\n", rep + 1);
+          return 1;
+        }
+        weasel::Context rctx;
+        ParseResponse(client, unused, &rctx);
+        size_t cur_idx = static_cast<size_t>(-1);
+        for (size_t i = 0; i < rctx.cinfo.candies.size(); ++i) {
+          if (wtou8(rctx.cinfo.candies[i].str) == space_target) {
+            cur_idx = i;
+            break;
+          }
+        }
+        if (cur_idx == static_cast<size_t>(-1)) {
+          std::printf("FAIL Case 13b(Space): target '%s' missing on rep %d\n",
+                      space_target.c_str(), rep + 1);
+          return 1;
+        }
+        for (size_t step = 0; step < cur_idx; ++step) {
+          client.ProcessKeyEvent(weasel::KeyEvent(ibus::Right, 0));
+          ParseResponse(client, unused);
+        }
+        client.ProcessKeyEvent(weasel::KeyEvent(0x20, 0));
+        std::string committed;
+        ParseResponse(client, committed);
+        if (committed != space_target) {
+          std::printf("FAIL Case 13b(Space): rep %d expected '%s', got '%s'\n",
+                      rep + 1, space_target.c_str(), committed.c_str());
+          return 1;
+        }
+      }
+      if (!TypeKeys(client, "kaishi")) {
+        std::printf("FAIL Case 13b(Space): verify TypeKeys failed\n");
+        return 1;
+      }
+      weasel::Context verify_space_ctx;
+      ParseResponse(client, unused, &verify_space_ctx);
+      client.ClearComposition();
+      const std::string space_after_top1 =
+          verify_space_ctx.cinfo.candies.empty()
+              ? ""
+              : wtou8(verify_space_ctx.cinfo.candies[0].str);
+      std::printf("Case 13b (Space learning 'kaishi'): '%s' rank #%zu -> top1='%s'\n",
+                  space_target.c_str(), space_init_idx + 1,
+                  space_after_top1.c_str());
+      if (space_after_top1 != space_target) {
+        std::printf("FAIL Case 13b(Space): '%s' did not climb to #1 (got '%s')\n",
+                    space_target.c_str(), space_after_top1.c_str());
+        return 1;
+      }
+
+      // Part 2: Shift+Space (CommitTranslation) commits promote a non-#1 candidate on 'shijian' to #1
+      // while preserving ascii_mode == 0!
+      if (!TypeKeys(client, "shijian")) {
+        std::printf("FAIL Case 13b(Shift+Space): TypeKeys shijian failed\n");
+        return 1;
+      }
+      weasel::Context init_shift_ctx;
+      ParseResponse(client, unused, &init_shift_ctx);
+      client.ClearComposition();
+      size_t shift_init_idx = static_cast<size_t>(-1);
+      for (size_t i = 1; i < init_shift_ctx.cinfo.candies.size() && i <= 4; ++i) {
+        if (i < init_shift_ctx.bime.sub_texts.size() &&
+            !init_shift_ctx.bime.sub_texts[i].empty()) {
+          shift_init_idx = i;
+          break;
+        }
+      }
+      if (shift_init_idx == static_cast<size_t>(-1)) {
+        std::printf("FAIL Case 13b(Shift+Space): no translatable candidate at rank #2-#5 for shijian\n");
+        return 1;
+      }
+      const std::string shift_target =
+          wtou8(init_shift_ctx.cinfo.candies[shift_init_idx].str);
+      std::string last_en_commit;
+      for (int rep = 0; rep < 3; ++rep) {
+        if (!TypeKeys(client, "shijian")) {
+          std::printf("FAIL Case 13b(Shift+Space): rep %d TypeKeys failed\n", rep + 1);
+          return 1;
+        }
+        weasel::Context rctx;
+        ParseResponse(client, unused, &rctx);
+        size_t cur_idx = static_cast<size_t>(-1);
+        for (size_t i = 0; i < rctx.cinfo.candies.size(); ++i) {
+          if (wtou8(rctx.cinfo.candies[i].str) == shift_target) {
+            cur_idx = i;
+            break;
+          }
+        }
+        if (cur_idx == static_cast<size_t>(-1)) {
+          std::printf("FAIL Case 13b(Shift+Space): target '%s' missing on rep %d\n",
+                      shift_target.c_str(), rep + 1);
+          return 1;
+        }
+        for (size_t step = 0; step < cur_idx; ++step) {
+          client.ProcessKeyEvent(weasel::KeyEvent(ibus::Right, 0));
+          ParseResponse(client, unused);
+        }
+        client.ProcessKeyEvent(weasel::KeyEvent(ibus::Shift_L, 0));
+        ParseResponse(client, unused);
+        if (!client.CommitTranslation(0xFFFFFFFFu)) {
+          std::printf("FAIL Case 13b(Shift+Space): rep %d CommitTranslation failed\n", rep + 1);
+          return 1;
+        }
+        weasel::Status st_commit;
+        ParseResponse(client, last_en_commit, nullptr, &st_commit);
+        client.ProcessKeyEvent(
+            weasel::KeyEvent(ibus::Shift_L, ibus::RELEASE_MASK | ibus::SHIFT_MASK));
+        weasel::Status st_up;
+        ParseResponse(client, unused, nullptr, &st_up);
+        if (last_en_commit.empty() || last_en_commit == shift_target ||
+            !IsAsciiPrintable(last_en_commit) ||
+            st_commit.ascii_mode || st_up.ascii_mode) {
+          std::printf("FAIL Case 13b(Shift+Space): rep %d invalid commit='%s' ascii=(%d,%d)\n",
+                      rep + 1, last_en_commit.c_str(),
+                      st_commit.ascii_mode ? 1 : 0, st_up.ascii_mode ? 1 : 0);
+          return 1;
+        }
+      }
+      if (!TypeKeys(client, "shijian")) {
+        std::printf("FAIL Case 13b(Shift+Space): verify TypeKeys failed\n");
+        return 1;
+      }
+      weasel::Context verify_shift_ctx;
+      weasel::Status verify_shift_st;
+      ParseResponse(client, unused, &verify_shift_ctx, &verify_shift_st);
+      client.ClearComposition();
+      const std::string shift_after_top1 =
+          verify_shift_ctx.cinfo.candies.empty()
+              ? ""
+              : wtou8(verify_shift_ctx.cinfo.candies[0].str);
+      std::printf(
+          "Case 13b (Shift+Space learning 'shijian'): '%s' rank #%zu -> top1='%s' en='%s' ascii=%d\n",
+          shift_target.c_str(), shift_init_idx + 1, shift_after_top1.c_str(),
+          last_en_commit.c_str(), verify_shift_st.ascii_mode ? 1 : 0);
+      if (shift_after_top1 != shift_target || verify_shift_st.ascii_mode) {
+        std::printf("FAIL Case 13b(Shift+Space): '%s' did not climb to #1 or ascii_mode changed\n",
+                    shift_target.c_str());
+        return 1;
+      }
+    }
+
+    // 13c: Mixed CN/EN typing & translation polish
+    {
+      std::string unused;
+      // python -> Python (top-1 & Shift+Space returns Python cleanly without NMT hallucination)
+      if (!TypeKeys(client, "python")) {
+        std::printf("FAIL Case 13c: TypeKeys python failed\n");
+        return 1;
+      }
+      weasel::Context py_ctx;
+      ParseResponse(client, unused, &py_ctx);
+      const std::string py_top1 =
+          py_ctx.cinfo.candies.empty() ? "" : wtou8(py_ctx.cinfo.candies[0].str);
+      if (!client.CommitTranslation(0xFFFFFFFFu)) {
+        std::printf("FAIL Case 13c: CommitTranslation python failed\n");
+        return 1;
+      }
+      std::string py_commit;
+      ParseResponse(client, py_commit);
+      std::printf("Case 13c (Mixed 'python'): top1='%s' shift_space='%s'\n",
+                  py_top1.c_str(), py_commit.c_str());
+      if (py_top1 != "Python" || py_commit != "Python") {
+        std::printf("FAIL Case 13c: expected top1='Python' and commit='Python'\n");
+        return 1;
+      }
+
+      // vscode -> VSCode
+      if (!TypeKeys(client, "vscode")) {
+        std::printf("FAIL Case 13c: TypeKeys vscode failed\n");
+        return 1;
+      }
+      weasel::Context vs_ctx;
+      ParseResponse(client, unused, &vs_ctx);
+      const std::string vs_top1 =
+          vs_ctx.cinfo.candies.empty() ? "" : wtou8(vs_ctx.cinfo.candies[0].str);
+      if (!client.CommitTranslation(0xFFFFFFFFu)) {
+        std::printf("FAIL Case 13c: CommitTranslation vscode failed\n");
+        return 1;
+      }
+      std::string vs_commit;
+      ParseResponse(client, vs_commit);
+      std::printf("Case 13c (Mixed 'vscode'): top1='%s' shift_space='%s'\n",
+                  vs_top1.c_str(), vs_commit.c_str());
+      if (vs_top1 != "VSCode" || vs_commit != "VSCode") {
+        std::printf("FAIL Case 13c: expected top1='VSCode' and commit='VSCode'\n");
+        return 1;
+      }
+
+      // Short Chinese Pinyin 'ai' MUST still rank '爱' #1 (never stolen by 'AI')
+      if (!TypeKeys(client, "ai")) {
+        std::printf("FAIL Case 13c: TypeKeys ai failed\n");
+        return 1;
+      }
+      weasel::Context ai_ctx;
+      ParseResponse(client, unused, &ai_ctx);
+      client.ClearComposition();
+      const std::string ai_top1 =
+          ai_ctx.cinfo.candies.empty() ? "" : wtou8(ai_ctx.cinfo.candies[0].str);
+      bool has_ai_en = false;
+      for (size_t i = 0; i < ai_ctx.cinfo.candies.size() && i < 7; ++i) {
+        if (wtou8(ai_ctx.cinfo.candies[i].str) == "AI") {
+          has_ai_en = true;
+          break;
+        }
+      }
+      std::printf("Case 13c (Collision guard 'ai'): top1='%s' has_AI_in_top7=%d\n",
+                  ai_top1.c_str(), has_ai_en ? 1 : 0);
+      if (ai_top1 != "\xE7\x88\xB1" || !has_ai_en) {  // 爱
+        std::printf("FAIL Case 13c: 'ai' must rank '爱' #1 while offering 'AI' in top-7\n");
+        return 1;
+      }
+
+      // Mixed CN/EN sentence: woyongpythonxiedaima -> 我用Python写代码 -> capitalized EN with exact 'Python'
+      if (!TypeKeys(client, "woyongpythonxiedaima")) {
+        std::printf("FAIL Case 13c: TypeKeys woyongpythonxiedaima failed\n");
+        return 1;
+      }
+      weasel::Context mix_ctx;
+      ParseResponse(client, unused, &mix_ctx);
+      const std::string mix_top1 =
+          mix_ctx.cinfo.candies.empty() ? "" : wtou8(mix_ctx.cinfo.candies[0].str);
+      if (!client.CommitTranslation(0xFFFFFFFFu)) {
+        std::printf("FAIL Case 13c: CommitTranslation woyongpythonxiedaima failed\n");
+        return 1;
+      }
+      std::string mix_commit;
+      weasel::Status mix_st;
+      ParseResponse(client, mix_commit, nullptr, &mix_st);
+      std::printf("Case 13c (Mixed sentence): top1='%s' en='%s' ascii=%d\n",
+                  mix_top1.c_str(), mix_commit.c_str(),
+                  mix_st.ascii_mode ? 1 : 0);
+      const bool first_upper =
+          !mix_commit.empty() &&
+          std::isupper(static_cast<unsigned char>(mix_commit[0])) != 0;
+      if (mix_top1 != "\xE6\x88\x91\xE7\x94\xA8Python\xE5\x86\x99\xE4\xBB\xA3\xE7\xA0\x81" ||
+          mix_commit.find("Python") == std::string::npos ||
+          !ContainsAsciiInsensitive(mix_commit, "code") ||
+          !first_upper || mix_st.ascii_mode) {
+        std::printf("FAIL Case 13c: mixed CN/EN sentence or translation polish failed\n");
+        return 1;
+      }
+    }
+  }
+
   client.FocusOut();
   client.EndSession();
   client.ShutdownServer();
   client.Disconnect();
 
   env.Cleanup();
-  std::printf("ALL 12 PHASE 2 GOLDEN IPC CASES PASSED!\n");
+  std::printf("ALL 13 PHASE 2 GOLDEN IPC CASES PASSED!\n");
   return 0;
 }

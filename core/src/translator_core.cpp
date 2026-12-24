@@ -45,6 +45,15 @@ bool TranslatorCore::is_single_char_or_empty(const std::string& utf8) {
     return utf8_codepoint_count(trimmed) <= 1;
 }
 
+bool TranslatorCore::is_ascii_only(const std::string& utf8) {
+    for (unsigned char c : utf8) {
+        if (c >= 0x80u) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bime_batch_result_t* TranslatorCore::allocate_result(
     uint64_t seq_id,
     bime_lang_t lang,
@@ -244,8 +253,10 @@ bime_status_t TranslatorCore::translate_async(uint64_t seq_id,
                 continue;
             }
         }
-        // Single-char OOV filter: 1-char UTF-8 candidates never hit NMT.
-        if (!is_single_char_or_empty(task.candidates[i])) {
+        // Skip 1-char UTF-8 candidates and pure-ASCII tokens (e.g. Python/VSCode/ChatGPT)
+        // so Chinese-source NMT never wastes latency or hallucinates on Latin tokens.
+        if (!is_single_char_or_empty(task.candidates[i]) &&
+            !is_ascii_only(task.candidates[i])) {
             task.oov_indices.push_back(i);
             if (unique_oov_pos.find(task.candidates[i]) == unique_oov_pos.end()) {
                 unique_oov_pos.emplace(task.candidates[i], task.oov_texts.size());
@@ -309,8 +320,8 @@ bime_status_t TranslatorCore::translate_sync(const char* candidate_utf8,
         }
     }
 
-    // Single-char OOV filter
-    if (is_single_char_or_empty(input)) {
+    // Single-char & pure-ASCII OOV filter (caller falls back to original Latin token)
+    if (is_single_char_or_empty(input) || is_ascii_only(input)) {
         *out_result = allocate_result(0, lang, {""}, {BIME_SRC_NONE});
         return BIME_OK;
     }
